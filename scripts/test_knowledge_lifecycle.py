@@ -388,22 +388,25 @@ class LifecycleTests(unittest.TestCase):
     def test_restore_refuses_a_changed_parent_or_dependency_and_accepts_a_reformatted_list(self):
         prerequisite = self.make_work("prerequisite")
         work = self.make_work("dependent")
+        block = f"depends_on:\n  - {prerequisite.stem}\n"
         text = task.set_frontmatter_field(work.read_text(), "external_parent", "TRACKER-1")
-        work.write_text(text.replace("depends_on: []", f'depends_on: ["{prerequisite.stem}"]'))
+        work.write_text(text.replace("depends_on: []\n", block))
         self.archive(work)
         summary = work.read_text()
         evidence = self.snapshot(work).read_bytes()
         for changed, field in (
             (summary.replace('external_parent: "TRACKER-1"', 'external_parent: "TRACKER-2"'), "external_parent"),
-            (summary.replace(f'depends_on: ["{prerequisite.stem}"]', "depends_on: []"), "depends_on"),
+            (summary.replace(block, "depends_on: []\n"), "depends_on"),
+            (summary.replace(block, "depends_on:\n  - WORK-20260905120000-other\n"), "depends_on"),
         ):
             self.assertNotEqual(changed, summary)
             work.write_text(changed)
             result = self.call("workflow_archive.py", "restore", work.stem, expected=1)
             self.assertIn(f"archived {field} differs from the snapshot", result.stderr)
             self.assertEqual(work.read_text(), changed)
-        work.write_text(summary.replace(
-            f'depends_on: ["{prerequisite.stem}"]', f"depends_on:\n  - {prerequisite.stem}"))
+        inline = summary.replace(block, f'depends_on: ["{prerequisite.stem}"]\n')
+        self.assertNotEqual(inline, summary)
+        work.write_text(inline)
         self.call("workflow_archive.py", "restore", work.stem)
         self.assertEqual(work.read_bytes(), evidence)
 
@@ -682,9 +685,11 @@ class LifecycleTests(unittest.TestCase):
         original = path.read_text()
         template_row = next(line for line in original.splitlines() if line.endswith("| pending |  |  |"))
         path.write_text(original.replace(template_row + "\n", ""))
+        before = path.read_bytes()
         result = self.call("workflow_task.py", "learn-status", path.stem, "--require-complete", expected=1)
         self.assertIn("the Learning Check is incomplete", result.stdout)
         self.assertIn("the Learning Check is incomplete", self.close(path, expected=1).stderr)
+        self.assertEqual(path.read_bytes(), before)
         self.assertTrue(archive.route_path(self.root, path).is_file())
         path.write_text(original)
         self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
