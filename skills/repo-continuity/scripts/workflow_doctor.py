@@ -824,7 +824,7 @@ def check_note_freshness(root: Path, findings: list[Finding], full: bool = False
 
 def skill_index_rows(index_text: str) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
-    for line in index_text.splitlines():
+    for line in mask_fenced(index_text).splitlines():
         if not line.startswith("|"):
             continue
         cells = split_markdown_table_row(line)

@@ -556,6 +556,10 @@ class LifecycleTests(unittest.TestCase):
         code, output = self.check()
         self.assertEqual((code, [line for line in output.splitlines() if line.startswith(("ERROR", "WARN"))]),
                          (1, ["ERROR: project-skills/INDEX.md: invalid project Skill status 'draft'"]))
+        # A row quoted in a fenced block shows a format. It is not a row of the index.
+        index.write_text(original.replace(empty, local_row.rstrip("\n")) + "\nThe earlier format:\n\n```markdown\n"
+                         + local_row.replace("[release-notes]", "[notes]").replace("| active |", "| draft |") + "```\n")
+        self.assertEqual(self.check()[0], 0, self.check()[1])
         linked.unlink()
         code, output = rows("active", today)
         self.assertEqual(code, 1)
