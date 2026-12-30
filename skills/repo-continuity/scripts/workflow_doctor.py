@@ -80,13 +80,14 @@ EXPERIENCE_DECISIONS = {"pending", "promoted", "updated", "no-op", "not-promoted
 PLACEHOLDER_RE = re.compile(r"\{\{[A-Z_]+\}\}")
 WIKI_LINK_RE = re.compile(r"(?<!!)\[\[([^\]|#]+)")
 INLINE_CODE_RE = re.compile(r"(`+)(?:.|\n)*?\1")
-# What fenced_blocks() tells apart where the content of a line starts: a list item, the fence that opens a
+# What markdown_blocks() tells apart where the content of a line starts: a list item, the fence that opens a
 # block (the info string of a backtick fence holds no backtick, so a code span that starts a line opens
-# nothing), a heading or thematic break, and the underline of a heading.
-LIST_ITEM_RE = re.compile(r"(?:[-+*]|(\d{1,9})[.)])(?= |$)")
+# nothing), a heading or thematic break, the underline of a heading, and a cell of a table's delimiter row.
+LIST_ITEM_RE = re.compile(r"(?:[-+*]|([0-9]{1,9})[.)])(?= |$)")
 FENCE_RE = re.compile(r"(`{3,})[^`]*$|(~{3,}).*$")
 BREAK_RE = re.compile(r"#{1,6}(?: |$)|(?:(?:\* *){3,}|(?:- *){3,}|(?:_ *){3,})$")
 UNDERLINE_RE = re.compile(r"(?:=+|-+) *$")
+DELIMITER_RE = re.compile(r":?-+:?")
 QUOTE = -1
 # Every character str.splitlines() ends a line at stays, so the lines of a blanked text keep their numbers.
 NOT_A_LINE_BREAK_RE = re.compile(r"[^\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
@@ -147,25 +148,32 @@ def read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def fenced_blocks(lines: list[str]) -> list[tuple[int, int, bool, bool]]:
-    """Each fenced code block as (first line, last line, closed, nested), found the way Markdown finds it.
+def markdown_blocks(lines: list[str]) -> tuple[list[tuple[int, int, bool]], list[int]]:
+    """How Markdown groups the lines: its blocks of code, and the list item or block quote that holds each line.
 
-    A fence is read from where the list item or block quote around it starts its content. It may follow
-    their markers on the same line, and four columns further in it is plain text. A block that meets no
-    closing fence is not `closed`: it ends where the list item or block quote around it ends, or with
-    the text. `nested` tells a block inside one of them from a block that stands free. HTML and tables
-    are read as text, so a fence inside an HTML comment still opens a block.
+    A block of code is (first line, last line, closed). A fenced block is read from where the list item or
+    block quote around it starts its content: the fence may follow their markers on the same line, and four
+    columns further in it is no fence. One that meets no closing fence is not `closed`: it ends where the
+    list item or block quote around it ends, or with the text. A line of indented code is a block of its own.
+
+    The second list gives, for each line, the line that began the outermost list item or block quote it
+    lies in, or -1. HTML is read as text, so a fence inside an HTML comment still opens a block.
     """
     def text_from(line: str, column: int) -> int:
         return len(line) - len(line[column:].lstrip(" "))
 
-    blocks: list[tuple[int, int, bool, bool]] = []
-    holders: list[int] = []  # the open block quotes (QUOTE) and list items (the column their content starts at)
+    blocks: list[tuple[int, int, bool]] = []
+    held: list[int] = []     # for each line read so far and one before them: what holds the reader after it
+    holders: list[int] = []  # the open block quotes (QUOTE) and list items (how far in from their holder the content starts)
+    root = -1                # the line that opened the first of them
     paragraph = False        # the innermost of them ends in an open paragraph, which the next line may continue
+    table = False            # or in a table, which goes on only in a line that continues all of them
+    head = ""                # the text of the line before, which a delimiter row under it makes a table header
     bare = False             # the innermost is a list item that holds nothing yet
     fence = None             # the open block: (first line, fence character, fence length, holders around it)
     last = 0                 # its last line that is not blank
     for index, raw in enumerate(lines):
+        held.append(root if holders else -1)
         line = raw.removesuffix("\r").expandtabs(4)
         column = depth = 0   # how many holders this line continues, and where the innermost starts its content
         for holder in holders:
@@ -174,36 +182,37 @@ def fenced_blocks(lines: list[str]) -> list[tuple[int, int, bool, bool]]:
                 if start == len(line) or start - column > 3 or line[start] != ">":
                     break
                 column = start + (2 if line[start + 1 : start + 2] == " " else 1)
-            elif start < min(holder, len(line)):  # a blank line stays in a list item
+            elif start - column < holder and start < len(line):  # a blank line stays in a list item
                 break
             else:
-                column = holder
+                column += holder
             depth += 1
         start = text_from(line, column)
         blank = start == len(line)
         if fence:
             if depth == fence[3]:
                 text = line[start:].rstrip(" ")
-                if text:
+                if line.strip(" "):  # the bare marker of a block quote around the block is one of its lines too
                     last = index
-                    if start - column < 4 and len(text) >= fence[2] and set(text) == {fence[1]}:
-                        blocks.append((fence[0], index, True, depth > 0))
-                        fence = None
+                if text and start - column < 4 and len(text) >= fence[2] and set(text) == {fence[1]}:
+                    blocks.append((fence[0], index, True))
+                    fence = None
                 continue
-            blocks.append((fence[0], last, False, True))  # what held the block has ended, and the block with it
+            blocks.append((fence[0], last, False))  # what held the block has ended, and the block with it
             fence = None
         if blank:
             del holders[depth - (bare and depth == len(holders)) :]  # a bare item ends at the blank line under it
-            paragraph = bare = False
+            paragraph = table = bare = False
             continue
         opened = bare = False  # this line has opened a holder of its own
         while True:
             rest = line[start:]
             if start - column > 3:
-                kind = "more" if paragraph and not opened else "code"
+                kind, rest = ("more", "") if paragraph and not opened else ("code", rest)
                 break
             if rest.startswith(">"):
                 del holders[depth:]
+                root = root if holders else index
                 holders.append(QUOTE)
                 depth += 1
                 opened = True
@@ -226,58 +235,80 @@ def fenced_blocks(lines: list[str]) -> list[tuple[int, int, bool, bool]]:
             after = rest[marker.end() :] if marker else ""
             # An item with nothing in it, or numbered other than 1, does not start in the middle of a paragraph.
             if not marker or meets and (not after.strip(" ") or int(marker.group(1) or 1) != 1):
-                kind = "more" if paragraph and not opened else "text"
+                goes_on = paragraph or table and depth == len(holders)
+                kind = "more" if goes_on and not opened else "text"
                 break
             del holders[depth:]
+            root = root if holders else index
             depth += 1
             opened = True
             spaces = len(after) - len(after.lstrip(" "))
             if spaces == len(after):
-                holders.append(start + marker.end() + 1)
+                holders.append(start - column + marker.end() + 1)
                 bare = True
                 kind = "empty"
                 break
-            column = start + marker.end() + (spaces if spaces < 5 else 1)
-            holders.append(column)
+            holders.append(start - column + marker.end() + (spaces if spaces < 5 else 1))
+            column += holders[-1]
             start += marker.end() + spaces
-        if kind == "more":
-            continue  # the paragraph goes on, and whatever is open stays open
+        if kind == "more":  # the paragraph or the table goes on, and whatever is open stays open
+            if paragraph and depth == len(holders) and heads_table(head, rest):
+                paragraph, table = False, True
+            head = rest
+            continue
         del holders[depth:]
-        paragraph = kind == "text"
+        paragraph, table, head = kind == "text", False, rest
+        if kind == "code":
+            blocks.append((index, index, True))
         if kind == "fence":
             fence = (index, rest[0], len(opener.group(1) or opener.group(2)), depth)
             last = index
     if fence:
-        blocks.append((fence[0], last, False, fence[3] > 0))
-    return blocks
+        blocks.append((fence[0], last, False))
+    held.append(root if holders else -1)
+    return blocks, held[1:]
 
 
-def blank_fenced(text: str, blank: Callable[[str], str]) -> str:
+def heads_table(header: str, row: str) -> bool:
+    """Whether `row` is the delimiter row that makes a table of itself and the header above it."""
+    def cells(line: str) -> list[str]:  # the pipe at the start of a row is optional
+        return split_markdown_table_row(line if line.startswith("|") else "|" + line)
+
+    found = cells(row)
+    return (bool(found) and ("|" in row or ":" in row) and all(map(DELIMITER_RE.fullmatch, found))
+            and len(cells(header)) == len(found))
+
+
+def code_blocks(lines: list[str]) -> list[tuple[int, int, bool]]:
+    return markdown_blocks(lines)[0]
+
+
+def blank_code(text: str, blank: Callable[[str], str]) -> str:
     lines = text.split("\n")
-    for first, last, _, _ in fenced_blocks(lines):
+    for first, last, _ in code_blocks(lines):
         lines[first : last + 1] = map(blank, lines[first : last + 1])
     return "\n".join(lines)
 
 
 def strip_code(text: str) -> str:
-    """Blank out fenced blocks and inline code spans.
+    """Blank out code blocks and inline code spans.
 
     Wiki links are not links inside code. Without this, a documented shell
     conditional such as [[ "$rc" == "0" ]] is reported as a broken wiki link.
     Spans are replaced with blank lines rather than removed so that any
     line-based reporting keeps its original line numbers.
     """
-    return INLINE_CODE_RE.sub(lambda match: "\n" * match.group(0).count("\n"), blank_fenced(text, lambda line: ""))
+    return INLINE_CODE_RE.sub(lambda match: "\n" * match.group(0).count("\n"), blank_code(text, lambda line: ""))
 
 
-def mask_fenced(text: str) -> str:
-    """The text with its fenced blocks blanked, every character and line still in its place.
+def mask_code(text: str) -> str:
+    """The text with its code blocks blanked, every character and line still in its place.
 
-    A heading, table row or label quoted in a fenced block is an example, not part
+    A heading, table row or label quoted in a code block is an example, not part
     of the record. Checks and commands find a record's structure in this view, and
     a command then edits the original text at the same position.
     """
-    return blank_fenced(text, lambda line: NOT_A_LINE_BREAK_RE.sub(" ", line))
+    return blank_code(text, lambda line: NOT_A_LINE_BREAK_RE.sub(" ", line))
 
 
 def relative(root: Path, path: Path) -> Path:
@@ -530,7 +561,7 @@ def heading_re(heading: str) -> re.Pattern[str]:
 
 def find_heading(text: str, heading: str) -> re.Match[str] | None:
     """The record's own heading. Its position holds in the original text."""
-    return heading_re(heading).search(mask_fenced(text))
+    return heading_re(heading).search(mask_code(text))
 
 
 def quoted_only(text: str, heading: str) -> str:
@@ -540,7 +571,7 @@ def quoted_only(text: str, heading: str) -> str:
 
 def section_bounds(text: str, heading: str) -> tuple[int, int] | None:
     """Where a section's body starts and ends: from its heading to the record's next level-2 heading."""
-    masked = mask_fenced(text)
+    masked = mask_code(text)
     match = heading_re(heading).search(masked)
     if match is None:
         return None
@@ -549,9 +580,9 @@ def section_bounds(text: str, heading: str) -> tuple[int, int] | None:
 
 
 def section_body(text: str, heading: str) -> str:
-    """A section's own content. A fenced block inside it is blank: what it quotes is not what the section states."""
+    """A section's own content. A code block inside it is blank: what it quotes is not what the section states."""
     bounds = section_bounds(text, heading)
-    return mask_fenced(text)[bounds[0] : bounds[1]] if bounds else ""
+    return mask_code(text)[bounds[0] : bounds[1]] if bounds else ""
 
 
 def report_heading(
@@ -614,12 +645,12 @@ def experience_table_rows(text: str) -> list[tuple[int, list[str]]]:
     Checks and commands share this one parse. A second rule for what a row is
     lets a command write a table that the checks then refuse, and reading only
     the first section lets a later table hide an undecided candidate. A heading
-    or table quoted in a fenced block is an example, not part of the record.
+    or table quoted in a code block is an example, not part of the record.
     """
     rows: list[tuple[int, list[str]]] = []
     heading = heading_re("Experience Candidates")
     inside = False
-    for index, line in enumerate(mask_fenced(text).splitlines()):
+    for index, line in enumerate(mask_code(text).splitlines()):
         if heading.match(line):
             inside = True
         elif line.startswith("## "):
@@ -769,7 +800,7 @@ def check_artifacts(root: Path, findings: list[Finding], full: bool = False) -> 
                 )
             add(findings, "INFO", f"active work: status={status}, branch={branch or 'unknown'}", rel_path)
         if status == "done" and not field_value(text, "archive_ref"):
-            if not PROMOTION_COMPLETE_RE.search(mask_fenced(text)):
+            if not PROMOTION_COMPLETE_RE.search(mask_code(text)):
                 add(findings, "ERROR", "closed work has incomplete Experience Promotion", rel_path)
             if not candidates:
                 add(findings, "ERROR", "closed work has no experience candidate row; record each lesson "
@@ -939,7 +970,7 @@ def check_note_freshness(root: Path, findings: list[Finding], full: bool = False
 
 def skill_index_rows(index_text: str) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
-    for line in mask_fenced(index_text).splitlines():
+    for line in mask_code(index_text).splitlines():
         if not line.startswith("|"):
             continue
         cells = split_markdown_table_row(line)

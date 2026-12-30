@@ -13,9 +13,9 @@ from pathlib import Path
 
 from workflow_archive import (ArchiveError, has_unchecked_acceptance, learning_check_complete,
                               safe_path, write_artifact)
-from workflow_doctor import (experience_table_rows, fenced_blocks, field_list, find_heading,
-                             has_pending_experience_decision, has_pending_governed_gate, mask_fenced, quoted_only,
-                             section_bounds)
+from workflow_doctor import (code_blocks, experience_table_rows, field_list, find_heading,
+                             has_pending_experience_decision, has_pending_governed_gate, markdown_blocks, mask_code,
+                             quoted_only, section_bounds)
 
 
 SAFE_SLUG_RE = re.compile(r"[^a-z0-9-]+")
@@ -169,27 +169,26 @@ def section_span(text: str, section: str) -> tuple[int, int]:
 
 
 def bullet_end(body: str, first: int) -> int:
-    """The last line of the bullet that starts on line `first`: the lines indented under it belong to it.
+    """The last line of the bullet that starts on line `first`: the indented lines that Markdown keeps in its
+    list item belong to it.
 
-    So do the blank lines of a fenced block nested under it, which keeps that block whole. A line at the margin
-    never belongs to it, and neither does a fenced block that stands free, even one whose fence is indented.
+    So do the blank lines of a fenced block among them, which keeps that block whole. A line at the margin
+    never belongs to it, and neither does an indented line that begins another item or a block of its own.
     """
     lines = body.split("\n")
-    blocks = fenced_blocks(lines)
-    free = {start for start, _, _, nested in blocks if not nested}
-    fenced = {index for start, end, _, _ in blocks for index in range(start, end + 1)}
+    blocks, held = markdown_blocks(lines)
+    fenced = {index for start, end, _ in blocks for index in range(start, end + 1)}
     last = first
-    # A block that stands free is never entered, so a blank line met inside a block lies in a nested one.
-    while last + 1 < len(lines) and last + 1 not in free and (
-            lines[last + 1][0] in " \t" if lines[last + 1].strip() else last + 1 in fenced):
+    while last + 1 < len(lines) and (
+            held[last + 1] == first and lines[last + 1][0] in " \t" if lines[last + 1].strip() else last + 1 in fenced):
         last += 1
     return last
 
 
 def find_bullet(body: str, label: str, *, continued: bool) -> tuple[int, int] | None:
     """The first and last line of the label's bullet in a section body, with the lines under it when the whole
-    value is meant. A bullet quoted in a fenced block is an example and is passed over."""
-    first = next((index for index, line in enumerate(mask_fenced(body).split("\n"))
+    value is meant. A bullet quoted in a code block is an example and is passed over."""
+    first = next((index for index, line in enumerate(mask_code(body).split("\n"))
                   if line.startswith(f"- {label}:")), None)
     if first is None:
         return None
@@ -208,7 +207,7 @@ def section_bullet(text: str, section: str, label: str) -> str | None:
 def append_bullet(body: str, bullet: str) -> str:
     """Add a bullet after the section's last one, or after its prose when it has none."""
     lines = body.split("\n")
-    bullets = [index for index, line in enumerate(mask_fenced(body).split("\n")) if line.startswith("- ")]
+    bullets = [index for index, line in enumerate(mask_code(body).split("\n")) if line.startswith("- ")]
     if bullets:
         lines.insert(bullet_end(body, bullets[-1]) + 1, bullet)
     else:
@@ -231,7 +230,7 @@ def set_section_bullet(text: str, section: str, label: str, value: str, *,
     elif add_missing:
         lines = body.split("\n")
         hidden = any(not closed and any(line.startswith(f"- {label}:") for line in lines[first : last + 1])
-                     for first, last, closed, _ in fenced_blocks(lines))
+                     for first, last, closed in code_blocks(lines))
         body = append_bullet(body, replacement)
         if hidden or find_bullet(body, label, continued=continued) is None:
             # The label may already stand in a block that never closes, where it is not read and a second one would

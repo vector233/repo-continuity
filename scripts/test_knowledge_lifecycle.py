@@ -833,7 +833,7 @@ class LifecycleTests(unittest.TestCase):
         # str.splitlines() gives and the commands write by.
         breaks = "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\r"
         sample = "a\n```\n" + "".join(f"x{char}" for char in breaks) + "y\r\nz\n```\nb\n"
-        shown = doctor.mask_fenced(sample)
+        shown = doctor.mask_code(sample)
         self.assertEqual((len(shown), [len(line) for line in shown.splitlines()], shown.split()),
                          (len(sample), [len(line) for line in sample.splitlines()], ["a", "b"]))
         path = self.make_work(close=False)
@@ -1087,6 +1087,12 @@ class LifecycleTests(unittest.TestCase):
         path.write_text(text.replace("- Validation:\n", "- Validation: old check\n" + free + kept))
         self.checkpoint(path)
         self.assertIn("- Validation: tests pass in C:\\new\\1\n" + free + kept + "- Worktree status:", path.read_text())
+        # Text one column in continues the old value's paragraph and goes with it. An item one column in is
+        # the next item: it stays, and so does the block under it, the part after its blank line too.
+        sibling = " - Handoff note: keep\n   - ~~~sh\n     check\n\n     save_backup\n     ~~~\n"
+        path.write_text(text.replace("- Validation:\n", "- Validation: old check\n and its second line\n" + sibling))
+        self.checkpoint(path)
+        self.assertIn("- Validation: tests pass in C:\\new\\1\n" + sibling + "- Worktree status:", path.read_text())
         # A block left open under the old value takes nothing from the sections below, whatever blocks they hold.
         tail = "\n## Review Notes\n\n~~~sh\nrun the suite\n~~~\n"
         path.write_text(text.replace("- Validation:\n", "- Validation: old check\n  ~~~text\n  previous output\n").replace(
@@ -1109,11 +1115,24 @@ class LifecycleTests(unittest.TestCase):
         approved = text.replace(gates + "|  |  |  | pending |\n", gates + "| Review | owner | evidence | approved |\n")
         listed = "- ~~~sh\n  make check\n  ~~~\n\n"
         route = archive.route_path(self.root, path)
+
+        def pending_after(lead):
+            # A fence in `lead` that is read as closing where it opens leaves the last block here to hide the gate.
+            return text.replace(gates + "|  |  |  | pending |\n",
+                                lead + gates + "| Review | owner | evidence | pending |\n\n~~~text\noutput\n~~~\n")
+
         # A block that opens after a list marker ends at its own closing fence, and fence markers shown as
         # indented code open nothing. Neither hides the gate or the criterion that follows.
         for changed, refusal in (
-            (text.replace(gates + "|  |  |  | pending |\n",
-                          listed + gates + "| Review | owner | evidence | pending |\n\n~~~text\noutput\n~~~\n"),
+            (pending_after(listed), "governed gates still contain a pending gate"),
+            # A table is no paragraph. The line at the margin after it ends the list item that holds it, so the
+            # fence under that line stands free, and an item numbered 2 starts right under a table.
+            (pending_after("- | a | b |\n  |---|---|\nSample run\n  ~~~sh\nmake check\n  ~~~\n\n"),
+             "governed gates still contain a pending gate"),
+            (pending_after("| a | b |\n|---|---|\n2. ~~~sh\n   make check\n   ~~~\n\n"),
+             "governed gates still contain a pending gate"),
+            # A digit that is not ASCII numbers no item, so the fence under this line is not inside one.
+            (pending_after("\uff11. Evidence\n\n   ~~~sh\nmake check\n   ~~~\n\n"),
              "governed gates still contain a pending gate"),
             (text.replace(gates + "|  |  |  | pending |\n",
                           "Open it like this:\n\n    ~~~sh\n\n" + gates + "| Review | owner | evidence | pending |\n\n"
@@ -1136,6 +1155,45 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(written.endswith(quoted))
         self.assertIn("- Integration result: Verified fixture\n", doctor.section_body(written, "Closure"))
         self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
+
+    def test_a_table_shown_as_indented_code_is_not_part_of_the_learning_check(self):
+        path = self.make_work(close=False)
+        text = path.read_text()
+        header = next(line for line in text.splitlines() if line.startswith("| Candidate |"))
+        placeholder = next(line for line in text.splitlines() if line.endswith("| pending |  |  |"))
+        head = header + "\n|---|---|---|---|---|\n"
+        self.assertEqual(text.count(head + placeholder + "\n"), 1)
+
+        def indented(*rows):
+            return "".join(f"    {line}\n" for line in (header, "|---|---|---|---|---|", *rows))
+
+        def shown(row):
+            # Four columns in after a blank line, the fence markers too: Markdown renders all of it as code.
+            return "    ~~~md\n" + indented(row) + "    ~~~\n\n"
+
+        # A decided row in the example does not complete a section that has no table of its own.
+        path.write_text(text.replace(head + placeholder + "\n",
+                                     shown("| Sample lesson | fact | not-promoted | work item | Evidence: sample |")))
+        before = path.read_bytes()
+        self.assertFalse(archive.learning_check_complete(path.read_text()))
+        self.assertIn("the Learning Check is incomplete", self.close(path, expected=1).stderr)
+        self.assertEqual(path.read_bytes(), before)
+        # Its empty row does not take a new candidate, and its pending row is not decided as if it were a real one.
+        example = shown("|  | fact | pending |  |  |") + shown("| Budget the retries | rule | pending |  | Evidence: collect traces |")
+        path.write_text(text.replace(head + placeholder + "\n", example + head + placeholder + "\n"))
+        self.call("workflow_task.py", "learn-add", path.stem, "--candidate", "Pin the fixture clock",
+                  "--shape", "gotcha", "--evidence", "second review")
+        result = self.call("workflow_task.py", "learn-decide", path.stem, "--candidate", "Budget the retries",
+                           "--decision", "not-promoted", "--reason", "Covered elsewhere", expected=1)
+        self.assertIn("experience candidate does not exist: Budget the retries", result.stderr)
+        self.assertIn(example + head + "| Pin the fixture clock | gotcha | pending |  | Evidence: second review |\n",
+                      path.read_text())
+        # Under a list item the columns count from the item's text, so a table two columns into it is the record's own.
+        path.write_text(text.replace(head + placeholder + "\n", "- Collected so far:\n\n" + indented(
+            "| Budget the retries | rule | pending |  | Evidence: collect traces |")))
+        reported = json.loads(self.call("workflow_task.py", "learn-status", path.stem, "--json").stdout)
+        self.assertEqual([row["candidate"] for row in reported["candidates"]], ["Budget the retries"])
+        self.assertIn("pending decision", self.close(path, expected=1).stderr)
 
     def test_a_record_with_crlf_line_endings_is_archived_by_the_same_reading(self):
         path = self.make_work()

@@ -118,49 +118,66 @@ def check_code_span_at_line_start_opens_no_block(module) -> None:
 
 
 def check_blocks_follow_list_items_and_block_quotes(module) -> None:
-    # Each text with its fenced blocks: first line, last line, whether it closes, and whether a list item
-    # or block quote holds it. They are the lines that Markdown renders as fenced code.
+    # Each text with its blocks of code: first line, last line and whether it closes. They are the lines
+    # that Markdown renders as code. A line of indented code is a block of its own.
     cases = (
         # A fence may follow a list marker, and the block is closed from inside the item.
-        ("- ~~~sh\n  make check\n  ~~~\n\ntext\n\n~~~\ncode\n~~~\n", [(0, 2, True, True), (6, 8, True, False)]),
-        ("1. step\n   - ```\n     code\n     ```\n   > ~~~\n   > code\n   > ~~~\n",
-         [(1, 3, True, True), (4, 6, True, True)]),
-        ("-\t~~~\n\tcode\n\t~~~\n", [(0, 2, True, True)]),
-        # Four columns in from the margin is an indented code block, its fence markers included. Inside a
-        # list item the columns count from where the item's content starts.
-        ("Like this:\n\n    ~~~sh\n\ntext\n\n    ~~~\n", []),
-        ("- item\n\n      ~~~\n      literal\n      ~~~\n", []),
-        ("- item\n\n     ~~~\n     code\n     ~~~\n", [(2, 4, True, True)]),
+        ("- ~~~sh\n  make check\n  ~~~\n\ntext\n\n~~~\ncode\n~~~\n", [(0, 2, True), (6, 8, True)]),
+        ("1. step\n   - ```\n     code\n     ```\n   > ~~~\n   > code\n   > ~~~\n", [(1, 3, True), (4, 6, True)]),
+        ("-\t~~~\n\tcode\n\t~~~\n", [(0, 2, True)]),
+        # Four columns in from the margin is indented code, its fence markers included. Inside a list item
+        # the columns count from where the item's content starts.
+        ("Like this:\n\n    ~~~sh\n\ntext\n\n    ~~~\n", [(2, 2, True), (6, 6, True)]),
+        ("- item\n\n      ~~~\n      literal\n      ~~~\n", [(2, 2, True), (3, 3, True), (4, 4, True)]),
+        ("- item\n\n     ~~~\n     code\n     ~~~\n", [(2, 4, True)]),
+        ("- item\n\n    | a |\n", []),
         # A closing fence has the same character, is at least as long and carries nothing after it.
-        ("~~~\n~~~~  \ncode\n", [(0, 1, True, False)]),
-        ("```\n    ```\ncode\n```\n", [(0, 3, True, False)]),
-        ("``` a`b\ntext\n```\ncode\n", [(2, 3, False, False)]),
+        ("~~~\n~~~~  \ncode\n", [(0, 1, True)]),
+        ("```\n    ```\ncode\n```\n", [(0, 3, True)]),
+        ("``` a`b\ntext\n```\ncode\n", [(2, 3, False)]),
         # A block that never closes ends with the list item or block quote around it, or with the text.
-        ("- note\n  ~~~\n  raw\n- next\n\n~~~\nopen\n", [(1, 2, False, True), (5, 6, False, False)]),
-        ("> ~~~\ncode\n~~~\n", [(0, 0, False, True), (2, 2, False, False)]),
+        ("- note\n  ~~~\n  raw\n- next\n\n~~~\nopen\n", [(1, 2, False), (5, 6, False)]),
+        ("> ~~~\ncode\n~~~\n", [(0, 0, False), (2, 2, False)]),
+        ("> ~~~\n> code\n>\ntext\n", [(0, 2, False)]),
+        # A list item inside a block quote is measured from the quote marker of each line, wherever that stands.
+        ("> - item\n>   ~~~sh\n>   run\n   >    ~~~\n>   text\n", [(1, 3, True)]),
         # An item goes on in a line that continues its paragraph. An item with nothing in it ends at a blank
         # line, and three hyphens are a thematic break, not an item.
-        ("- item\ncontinued\n  ~~~\n  code\n  ~~~\n", [(2, 4, True, True)]),
-        ("-\n  ~~~\n  code\n  ~~~\n", [(1, 3, True, True)]),
-        ("-\n\n  ~~~\n  code\n  ~~~\n", [(2, 4, True, False)]),
-        ("- - -\n  ~~~\n  code\n  ~~~\n", [(1, 3, True, False)]),
+        ("- item\ncontinued\n  ~~~\n  code\n  ~~~\n", [(2, 4, True)]),
+        ("-\n  ~~~\n  code\n  ~~~\n", [(1, 3, True)]),
+        ("-\n\n  ~~~\n  code\n  ~~~\n", [(2, 4, True)]),
+        ("- - -\n  ~~~\n  code\n  ~~~\n", [(1, 3, True)]),
         # A paragraph takes an indented line as its own, and only a bullet with text or an item numbered 1
-        # starts in the middle of it.
+        # starts in the middle of it. Only ASCII digits number an item.
         ("text\n    ~~~\nmore\n", []),
-        ("text\n2. ~~~\nmore\n~~~\nend\n", [(3, 4, False, False)]),
+        ("text\n2. ~~~\nmore\n~~~\nend\n", [(3, 4, False)]),
         ("text\n    ~~~\n2. ~~~\nmore\n", []),
-        ("text\n1. ~~~\n   code\n   ~~~\n", [(1, 3, True, True)]),
+        ("text\n1. ~~~\n   code\n   ~~~\n", [(1, 3, True)]),
+        ("\uff11. step\n\n   ~~~sh\ncode\n   ~~~\n", [(2, 4, True)]),
         # An underline turns the paragraph into a heading, and any item starts after that.
-        ("Title\n==\n2. ~~~\n   code\n   ~~~\n", [(2, 4, True, True)]),
+        ("Title\n==\n2. ~~~\n   code\n   ~~~\n", [(2, 4, True)]),
+        # A table is no paragraph. Any item starts under it, a line outside the list item that holds it
+        # ends that item, and four columns in is code. Rows without a delimiter row under the first are text.
+        ("| a | b |\n|---|---|\n2. ~~~sh\n   code\n   ~~~\n", [(2, 4, True)]),
+        ("| a | b |\n|---|\n2. ~~~sh\n   code\n   ~~~\n", [(4, 4, False)]),
+        ("- | a | b |\n  |---|---|\ntext\n  ~~~sh\ncode\n  ~~~\n", [(3, 5, True)]),
+        ("- | a | b |\n  | c | d |\ntext\n  ~~~sh\ncode\n  ~~~\n", [(3, 3, False), (5, 5, False)]),
+        ("| a | b |\n|---|---|\n| c | d |\n    ~~~\n", [(3, 3, True)]),
+        # The pipes at the ends of a row are optional, and a delimiter row holds a pipe or a colon. The row
+        # above it may be a line that goes on with the paragraph from outside the list item; the delimiter
+        # row itself may not.
+        ("single\n:-:\n    code\n", [(2, 2, True)]),
+        ("- a\nb | c\n  |---|---|\n      code\n", [(3, 3, True)]),
+        ("- a\n  b | c\n|---|---|\n      text\n", []),
         # Five columns after its marker, an item starts with indented code.
-        ("-      ~~~\n  text\n", []),
+        ("-      ~~~\n  text\n", [(0, 0, True)]),
         # Line endings do not matter.
-        ("a\r\n~~~\r\ncode\r\n~~~\r\nb\r\n", [(1, 3, True, False)]),
+        ("a\r\n~~~\r\ncode\r\n~~~\r\nb\r\n", [(1, 3, True)]),
     )
     for text, expected in cases:
-        found = module.fenced_blocks(text.split("\n"))
+        found = module.code_blocks(text.split("\n"))
         if found != expected:
-            raise CheckFailure(f"the fenced blocks of {text!r} must be {expected}, got {found}")
+            raise CheckFailure(f"the code blocks of {text!r} must be {expected}, got {found}")
 
 
 def check_links_around_blocks_in_lists_and_indented_code(module) -> None:
@@ -168,9 +185,12 @@ def check_links_around_blocks_in_lists_and_indented_code(module) -> None:
         # The block opens after the list marker. Reading its closing fence as an opening one hides the real
         # link and shows the conditional of the next block.
         "- ~~~sh\n  [[ -f inside ]]\n  ~~~\n\n[[project]]\n\n~~~\n[[ -d inside ]]\n~~~\n",
-        # Fence markers shown as indented code open nothing.
+        # Fence markers shown as indented code open nothing, and what indented code holds is no link.
         "Open it like this:\n\n    ~~~sh\n\n[[project]]\n\nand end it like this:\n\n    ~~~\n",
+        "Run:\n\n    [[ -f inside ]] && make\n\n[[project]]\n",
         "~~~\r\n[[ -f inside ]]\r\n~~~\r\n[[project]]\r\n",
+        # The closing fence of a block in a quoted list item, with its quote marker further in than the others.
+        "> - item\n>   ~~~sh\n>   [[ -f inside ]]\n   >    ~~~\n>   [[project]]\n",
     )
     for text in cases:
         found = targets(module, text)
