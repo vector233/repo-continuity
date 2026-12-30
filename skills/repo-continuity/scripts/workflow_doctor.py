@@ -465,17 +465,29 @@ def split_markdown_table_row(line: str) -> list[str]:
     return cells
 
 
+def fenced_line_numbers(text: str) -> set[int]:
+    """Numbers, as str.splitlines() counts them, of the lines inside fenced code blocks."""
+    fenced: set[int] = set()
+    for match in FENCED_CODE_RE.finditer(text):
+        fenced.update(range(len(text[: match.start()].splitlines()), len(text[: match.end()].splitlines())))
+    return fenced
+
+
 def experience_table_rows(text: str) -> list[tuple[int, list[str]]]:
     """Candidate rows, each with its line number, from every section headed Experience Candidates.
 
     Checks and commands share this one parse. A second rule for what a row is
     lets a command write a table that the checks then refuse, and reading only
-    the first section lets a later table hide an undecided candidate.
+    the first section lets a later table hide an undecided candidate. A heading
+    or table quoted in a fenced block is an example, not part of the record.
     """
     rows: list[tuple[int, list[str]]] = []
     heading = heading_re("Experience Candidates")
+    fenced = fenced_line_numbers(text)
     inside = False
     for index, line in enumerate(text.splitlines()):
+        if index in fenced:
+            continue
         if heading.match(line):
             inside = True
         elif line.startswith("## "):

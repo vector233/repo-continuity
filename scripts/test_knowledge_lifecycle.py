@@ -798,6 +798,44 @@ class LifecycleTests(unittest.TestCase):
         self.close(path)
         self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
 
+    def test_a_table_quoted_in_a_fenced_block_is_not_part_of_the_learning_check(self):
+        # Line numbers stay those of str.splitlines(), which the commands write by, whatever a block contains.
+        self.assertEqual(doctor.fenced_line_numbers("a\n```\nx\x0cy\n```\nb\n"), {1, 2, 3, 4})
+        path = self.make_work(close=False)
+        text = path.read_text()
+        placeholder = next(line for line in text.splitlines() if line.endswith("| pending |  |  |"))
+        self.assertEqual(text.count(placeholder + "\n"), 1)
+
+        def quoted(row):
+            return ("\n## Review\n\nThe shape a reviewer expects:\n\n~~~markdown\n## Experience Candidates\n\n"
+                    "| Candidate | Reuse shape | Decision | Destination | Evidence |\n|---|---|---|---|---|\n"
+                    + row + "\n~~~\n")
+
+        # A decided row in an example does not complete a real table that is still empty.
+        path.write_text(text.replace(placeholder + "\n", "")
+                        + quoted("| Sample lesson | fact | not-promoted | work item | Evidence: sample |"))
+        before = path.read_bytes()
+        self.assertFalse(archive.learning_check_complete(path.read_text()))
+        self.assertIn("the Learning Check is incomplete", self.close(path, expected=1).stderr)
+        self.assertIn("missing its writable row", self.call(
+            "workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson", expected=1).stderr)
+        self.assertEqual(path.read_bytes(), before)
+        # A pending row in an example neither blocks the real table nor takes what a command writes.
+        example = quoted("|  | fact | pending |  |  |")
+        path.write_text(text + example)
+        self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
+        self.assertFalse(doctor.has_pending_experience_decision(path.read_text()))
+        self.call("workflow_task.py", "learn-add", path.stem, "--candidate", "Pin the fixture clock",
+                  "--shape", "gotcha", "--evidence", "second review")
+        written = path.read_text()
+        self.assertTrue(written.endswith(example))
+        self.assertIn("| Learning Check: No additional reusable lesson |\n| Pin the fixture clock | gotcha | pending |",
+                      written)
+        self.call("workflow_task.py", "learn-decide", path.stem, "--candidate", "Pin the fixture clock",
+                  "--decision", "not-promoted", "--reason", "Covered by the fixture note")
+        self.close(path)
+        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
+
     def test_learning_commands_keep_the_columns_a_record_adds_to_its_table(self):
         path = self.make_work(close=False)
         text = path.read_text()
