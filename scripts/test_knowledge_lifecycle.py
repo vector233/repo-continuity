@@ -1032,6 +1032,18 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn("## Context Checkpoint holds a fenced code block that is never closed", result.stderr)
         self.assertIn("'- Last completed step:'", result.stderr)
         self.assertEqual(path.read_bytes(), before)
+        # A label that stands inside the block is not read, and a second one is not added beside it. Closing
+        # the block brings the first one back.
+        path.write_text(text.replace("- Last completed step:\n- Commit:\n- Validation:\n",
+                                     "- Last completed step: old\n- Commit: old commit\n\n~~~log\npasted output\n- Validation: old check\n"))
+        before = path.read_bytes()
+        result = self.checkpoint(path, expected=1)
+        self.assertIn("holds a fenced code block that is never closed; close it before '- Validation:' is added", result.stderr)
+        self.assertEqual(path.read_bytes(), before)
+        path.write_text(path.read_text().replace("pasted output\n", "pasted output\n~~~\n"))
+        self.checkpoint(path)
+        self.assertEqual([line for line in path.read_text().splitlines() if line.startswith("- Validation:")],
+                         ["- Validation: tests pass in C:\\new\\1"])
         # Left open under a label whose whole value is replaced, the block goes with the old value and nothing
         # below it is taken along.
         path.write_text(text.replace("- Validation:\n", "- Validation: see\n  ```text\n  raw output\n"))

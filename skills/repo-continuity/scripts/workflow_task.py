@@ -229,9 +229,13 @@ def set_section_bullet(text: str, section: str, label: str, value: str, *,
         lines[found[0] : found[1] + 1] = [replacement]
         body = "\n".join(lines)
     elif add_missing:
+        lines = body.split("\n")
+        hidden = any(not closed and any(line.startswith(f"- {label}:") for line in lines[first : last + 1])
+                     for first, last, closed, _ in fenced_blocks(lines))
         body = append_bullet(body, replacement)
-        if find_bullet(body, label, continued=continued) is None:
-            # After the last bullet lies a block that never closes, and a label written there is never read back.
+        if hidden or find_bullet(body, label, continued=continued) is None:
+            # The label may already stand in a block that never closes, where it is not read and a second one would
+            # be added. Or the block follows the last bullet, and a label written after that is never read back.
             raise WorkflowTaskError(f"## {section} holds a fenced code block that is never closed; "
                                     f"close it before '- {label}:' is added")
     else:
