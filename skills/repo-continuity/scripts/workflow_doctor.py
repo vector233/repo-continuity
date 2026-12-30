@@ -82,6 +82,7 @@ FENCED_CODE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*\1[^\n]*$
 INLINE_CODE_RE = re.compile(r"(`+)(?:.|\n)*?\1")
 FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
 TOP_LEVEL_FIELD_RE = re.compile(r"^([A-Za-z0-9_-]+):[ \t]*(.*)$")
+SKILL_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
 PROMOTION_COMPLETE_RE = re.compile(
     r"^-\s*Experience Promotion complete:\s*yes\s*$",
     re.IGNORECASE | re.MULTILINE,
@@ -776,9 +777,11 @@ def skill_index_rows(index_text: str) -> list[dict[str, str]]:
         cells = split_markdown_table_row(line)
         if len(cells) < 6 or cells[0] in {"Skill", "---", "None"} or set(cells[0]) == {"-"}:
             continue
+        link = SKILL_LINK_RE.fullmatch(cells[0])
         rows.append(
             {
-                "name": cells[0],
+                "name": link.group(1) if link else cells[0],
+                "target": link.group(2).split("#", 1)[0] if link else "",
                 "trigger": cells[1],
                 "exclude": cells[2],
                 "status": cells[3],
@@ -800,6 +803,29 @@ def check_project_skills(root: Path, findings: list[Finding]) -> None:
         add(findings, "WARN", "project Skill index still contains the empty None row", relative(root, index_path))
     triggers: dict[str, str] = {}
     today = date.today()
+
+    def check_row(row: dict[str, str], rel_path: Path) -> None:
+        status = row["status"]
+        if status not in SKILL_STATES:
+            add(findings, "ERROR", f"invalid project Skill status {status!r}", relative(root, index_path))
+        trigger_key = re.sub(r"\s+", " ", row["trigger"].lower()).strip()
+        if trigger_key in triggers:
+            add(findings, "WARN", f"duplicate project Skill trigger also used by {triggers[trigger_key]}", relative(root, index_path))
+        elif trigger_key:
+            triggers[trigger_key] = row["name"]
+        if status == "needs-verification":
+            add(findings, "WARN", "project Skill requires verification before use", rel_path)
+        if status == "active":
+            verified = parse_iso_date(row["last_verified"])
+            try:
+                interval = int(row["review_after_days"])
+            except ValueError:
+                interval = 0
+            if verified is None or interval <= 0:
+                add(findings, "ERROR", "active project Skill needs a verification date and positive review interval", relative(root, index_path))
+            elif (today - verified).days > interval:
+                add(findings, "WARN", "project Skill verification is stale", rel_path)
+
     for directory in skill_dirs:
         skill_file = directory / "SKILL.md"
         rel_path = relative(root, skill_file)
@@ -825,28 +851,20 @@ def check_project_skills(root: Path, findings: list[Finding]) -> None:
         if row is None:
             add(findings, "ERROR", "project Skill is not routed from INDEX.md", rel_path)
         else:
-            status = row["status"]
-            if status not in SKILL_STATES:
-                add(findings, "ERROR", f"invalid project Skill status {status!r}", relative(root, index_path))
-            trigger_key = re.sub(r"\s+", " ", row["trigger"].lower()).strip()
-            if trigger_key in triggers:
-                add(findings, "WARN", f"duplicate project Skill trigger also used by {triggers[trigger_key]}", relative(root, index_path))
-            elif trigger_key:
-                triggers[trigger_key] = directory.name
-            if status == "needs-verification":
-                add(findings, "WARN", "project Skill requires verification before use", rel_path)
-            if status == "active":
-                verified = parse_iso_date(row["last_verified"])
-                try:
-                    interval = int(row["review_after_days"])
-                except ValueError:
-                    interval = 0
-                if verified is None or interval <= 0:
-                    add(findings, "ERROR", "active project Skill needs a verification date and positive review interval", relative(root, index_path))
-                elif (today - verified).days > interval:
-                    add(findings, "WARN", "project Skill verification is stale", rel_path)
+            check_row(row, rel_path)
         if (directory / "README.md").exists():
             add(findings, "WARN", "project Skill should not include an auxiliary README.md", relative(root, directory / "README.md"))
+    # A row may link a Skill kept beside the code it serves. Its own format is that location's concern.
+    local_skills = {directory.resolve() for directory in skill_dirs}
+    for row in rows:
+        target = row["target"]
+        if not target or "://" in target:
+            continue
+        skill_file = Path(os.path.normpath(skills_root / target))
+        if not skill_file.is_file():
+            add(findings, "ERROR", f"project Skill index links a missing file: {target}", relative(root, index_path))
+        elif skill_file.resolve().parent not in local_skills:
+            check_row(row, relative(root, skill_file))
 
 
 def collect_work_records(root: Path) -> tuple[list[WorkRecord], list[str]]:

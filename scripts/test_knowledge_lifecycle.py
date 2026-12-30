@@ -485,6 +485,36 @@ class LifecycleTests(unittest.TestCase):
             "--owned-path", "src/ready", "--depends-on", finished.stem, "--json").stdout)
         self.assertEqual(created["status"], "active")
 
+    def test_doctor_checks_a_project_skill_that_the_index_links_to(self):
+        index = self.root / "project-skills/INDEX.md"
+        original, empty, today = index.read_text(), "| None |  |  |  |  |  |", date.today().isoformat()
+        self.assertIn(empty, original)
+        linked = self.root / "modules/billing/skills/reconcile/SKILL.md"
+        linked.parent.mkdir(parents=True)
+        linked.write_text("# Reconcile\n\nKept beside the code it serves.\n")
+        row = ("| [reconcile](../modules/billing/skills/reconcile/SKILL.md) | Reconcile a billing run "
+               "| Outside billing | {status} | {verified} | 90 |")
+        local = self.root / "project-skills/release-notes/SKILL.md"
+        local.parent.mkdir()
+        local.write_text((self.root / "zettelkasten/templates/project-skill.md").read_text().replace(
+            "name: project-procedure-name", "name: release-notes"))
+        local_row = f"| [release-notes](release-notes/SKILL.md) | Draft release notes | Hotfixes | active | {today} | 90 |\n"
+
+        def rows(status, verified):
+            index.write_text(original.replace(empty, local_row + row.format(status=status, verified=verified)))
+            return self.check()
+
+        self.assertEqual(rows("active", today)[0], 0, self.check()[1])
+        self.assertIn("active project Skill needs a verification date", rows("active", "")[1])
+        self.assertIn("invalid project Skill status 'draft'", rows("draft", today)[1])
+        self.assertIn("WARN: modules/billing/skills/reconcile/SKILL.md: project Skill requires verification before use",
+                      rows("needs-verification", today)[1])
+        linked.unlink()
+        code, output = rows("active", today)
+        self.assertEqual(code, 1)
+        self.assertIn("project Skill index links a missing file: ../modules/billing/skills/reconcile/SKILL.md", output)
+        self.assertNotIn("release-notes", output)
+
     def checkpoint(self, path, *args):
         return self.call("workflow_task.py", "checkpoint", path.stem, "--completed-step", "slice one",
                          "--validation", r"tests pass in C:\new\1", "--next-action", "start slice two", *args)
