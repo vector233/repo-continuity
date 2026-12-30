@@ -154,19 +154,54 @@ def frontmatter_field(text: str, field: str) -> str | None:
     return value or None
 
 
-def set_section_bullet(text: str, section: str, label: str, value: str) -> str:
-    marker = f"## {section}"
-    if marker not in text:
-        raise WorkflowTaskError(f"WORK file is missing {marker}")
-    before, remainder = text.split(marker, 1)
-    body, separator, after = remainder.partition("\n## ")
-    pattern = re.compile(rf"^- {re.escape(label)}:.*$", re.MULTILINE)
+def section_span(text: str, section: str) -> tuple[int, int]:
+    from workflow_doctor import find_heading
+
+    heading = find_heading(text, section)
+    if heading is None:
+        raise WorkflowTaskError(f"WORK file is missing ## {section}")
+    following = re.search(r"^## ", text[heading.end() :], re.MULTILINE)
+    return heading.end(), heading.end() + following.start() if following else len(text)
+
+
+def bullet_re(label: str) -> re.Pattern[str]:
+    """One top-level bullet together with the indented lines that continue it."""
+    return re.compile(rf"^- {re.escape(label)}:(?P<value>.*(?:\n[ \t]+\S.*)*)$", re.MULTILINE)
+
+
+def section_bullet(text: str, section: str, label: str) -> str | None:
+    start, end = section_span(text, section)
+    match = bullet_re(label).search(text[start:end])
+    return match.group("value").strip() if match else None
+
+
+def append_bullet(body: str, bullet: str) -> str:
+    """Add a bullet after the section's last one, or after its prose when it has none."""
+    lines = body.split("\n")
+    bullets = [index for index, line in enumerate(lines) if line.startswith("- ")]
+    if bullets:
+        last = bullets[-1]
+        while last + 1 < len(lines) and lines[last + 1].strip() and lines[last + 1][0].isspace():
+            last += 1
+        lines.insert(last + 1, bullet)
+    else:
+        last = max((index for index, line in enumerate(lines) if line.strip()), default=0)
+        lines[last + 1 : last + 1] = ["", bullet]
+    return "\n".join(lines)
+
+
+def set_section_bullet(text: str, section: str, label: str, value: str, *, add_missing: bool = False) -> str:
+    start, end = section_span(text, section)
+    body = text[start:end]
     replacement = f"- {label}: {single_line(value)}"
-    if not pattern.search(body):
-        raise WorkflowTaskError(f"{marker} is missing '- {label}:'")
-    body = pattern.sub(replacement, body, count=1)
-    suffix = separator + after if separator else ""
-    return before + marker + body + suffix
+    pattern = bullet_re(label)
+    if pattern.search(body):
+        body = pattern.sub(lambda _: replacement, body, count=1)
+    elif add_missing:
+        body = append_bullet(body, replacement)
+    else:
+        raise WorkflowTaskError(f"## {section} is missing '- {label}:'")
+    return text[:start] + body + text[end:]
 
 
 def write_result(payload: dict[str, object], as_json: bool) -> None:
@@ -481,16 +516,21 @@ def command_checkpoint(args: argparse.Namespace) -> int:
     text = set_frontmatter_field(text, "last_verified_at", date.today().isoformat())
     if args.owned_path is not None:
         text = set_frontmatter_field(text, "owned_paths", validate_owned_paths(args.owned_path))
+    # A record may keep its own labels: update the standard ones it has and add those it lacks.
     checkpoint_values = {
         "Last completed step": args.completed_step,
         "Commit": args.commit,
         "Validation": args.validation,
         "Worktree status": args.worktree_status or worktree_summary(root),
-        "Risks or unresolved decisions": args.risks,
-        "Next allowed action": args.next_action,
     }
+    # An omitted --risks must not turn a recorded risk into "none known".
+    if args.risks or not section_bullet(text, "Context Checkpoint", "Risks or unresolved decisions"):
+        checkpoint_values["Risks or unresolved decisions"] = args.risks or "none known"
     for label, value in checkpoint_values.items():
-        text = set_section_bullet(text, "Context Checkpoint", label, value)
+        text = set_section_bullet(text, "Context Checkpoint", label, value, add_missing=True)
+    # next_action in the frontmatter is authoritative; mirror it only where the record keeps the line.
+    if section_bullet(text, "Context Checkpoint", "Next allowed action") is not None:
+        text = set_section_bullet(text, "Context Checkpoint", "Next allowed action", args.next_action)
     write_artifact(root, path, text)
     write_result(
         {
@@ -780,7 +820,10 @@ def parse_args() -> argparse.Namespace:
     checkpoint_parser.add_argument("--next-action", required=True)
     checkpoint_parser.add_argument("--commit", default="this checkpoint commit")
     checkpoint_parser.add_argument("--worktree-status")
-    checkpoint_parser.add_argument("--risks", default="none known")
+    checkpoint_parser.add_argument(
+        "--risks",
+        help="risks or unresolved decisions; when omitted, the recorded value is kept",
+    )
     checkpoint_parser.add_argument(
         "--owned-path",
         action="append",

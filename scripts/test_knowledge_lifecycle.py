@@ -485,6 +485,49 @@ class LifecycleTests(unittest.TestCase):
             "--owned-path", "src/ready", "--depends-on", finished.stem, "--json").stdout)
         self.assertEqual(created["status"], "active")
 
+    def checkpoint(self, path, *args):
+        return self.call("workflow_task.py", "checkpoint", path.stem, "--completed-step", "slice one",
+                         "--validation", r"tests pass in C:\new\1", "--next-action", "start slice two", *args)
+
+    def test_checkpoint_updates_a_record_that_keeps_its_own_labels(self):
+        path = self.make_work(close=False)
+        text = path.read_text().replace(
+            "- Commit:\n", "- Project commit: abcdef1\n- Document commit: abcdef2\n").replace(
+            "- Validation:\n", "- Validation: earlier run\n  - stale detail\n").replace(
+            "- Risks or unresolved decisions:\n",
+            "- Risks or unresolved decisions: do not delete the staging table\n  until the owner confirms\n").replace(
+            "- Next allowed action:\n", "").replace(
+            "- Goal:\n", "- Goal: keep the state under ## Context Checkpoint current\n")
+        self.assertEqual((text.count("abcdef"), text.count("## Context Checkpoint")), (2, 2))
+        path.write_text(text)
+        self.checkpoint(path, "--commit", "abcdef3")
+        section = doctor.section_body(path.read_text(), "Context Checkpoint")
+        self.assertIn("- Project commit: abcdef1\n- Document commit: abcdef2\n", section)
+        self.assertIn("- Commit: abcdef3\n", section)
+        self.assertIn("- Validation: tests pass in C:\\new\\1\n", section)
+        self.assertNotIn("stale detail", section)
+        self.assertIn("- Risks or unresolved decisions: do not delete the staging table\n  until the owner confirms\n", section)
+        self.assertNotIn("Next allowed action", section)
+        self.assertEqual(doctor.field_value(path.read_text(), "next_action"), "start slice two")
+        self.assertIn("- Goal: keep the state under ## Context Checkpoint current\n", path.read_text())
+        self.checkpoint(path, "--risks", "none after the owner confirmed")
+        self.assertIn("- Risks or unresolved decisions: none after the owner confirmed\n", path.read_text())
+        self.assertNotIn("until the owner confirms", path.read_text())
+        self.assertEqual(path.read_text().count("- Commit:"), 1)
+        self.assertEqual(self.check()[0], 0, self.check()[1])
+
+    def test_checkpoint_fills_the_template_labels_and_still_needs_the_section(self):
+        path = self.make_work(close=False)
+        self.checkpoint(path)
+        section = doctor.section_body(path.read_text(), "Context Checkpoint")
+        self.assertIn("- Risks or unresolved decisions: none known\n- Next allowed action: start slice two\n", section)
+        path.write_text(path.read_text().replace("## Context Checkpoint", "## Notes"))
+        before = path.read_bytes()
+        result = self.call("workflow_task.py", "checkpoint", path.stem, "--completed-step", "x",
+                           "--validation", "y", "--next-action", "z", expected=1)
+        self.assertIn("missing ## Context Checkpoint", result.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_helpers_keep_a_valid_route_and_never_drop_its_notes(self):
         path = self.make_work(close=False)
         route = archive.route_path(self.root, path)
