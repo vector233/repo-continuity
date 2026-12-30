@@ -731,6 +731,36 @@ class LifecycleTests(unittest.TestCase):
         self.close(path)
         self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
 
+    def test_a_candidate_in_a_later_section_counts_for_every_check_and_command(self):
+        path = self.make_work(close=False)
+        self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
+        text = path.read_text()
+        self.assertEqual((text.count("## Experience Candidates\n"), text.count("## Context Checkpoint\n")), (1, 1))
+        later = ("## Experience Candidates — 2026-09-06\n\n"
+                 "| Candidate | Reuse shape | Decision | Destination | Evidence |\n|---|---|---|---|---|\n"
+                 "| Pin the fixture clock | gotcha | pending |  | Evidence: second review |\n\n")
+        path.write_text(text.replace("## Experience Candidates\n", "## Experience Candidates — 2026-09-05\n").replace(
+            "## Context Checkpoint\n", later + "## Context Checkpoint\n"))
+        before = path.read_bytes()
+        reported = json.loads(self.call(
+            "workflow_task.py", "learn-status", path.stem, "--require-complete", "--json", expected=1).stdout)
+        self.assertEqual((reported["complete"], reported["pending"]), (False, 1))
+        self.assertEqual([row["candidate"] for row in reported["candidates"]],
+                         ["No reusable lesson", "Pin the fixture clock"])
+        self.assertTrue(doctor.has_pending_experience_decision(path.read_text()))
+        self.assertFalse(archive.learning_check_complete(path.read_text()))
+        self.assertIn("pending decision", self.close(path, expected=1).stderr)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertTrue(archive.route_path(self.root, path).is_file())
+        self.call("workflow_task.py", "learn-add", path.stem, "--candidate", "Record the clock source",
+                  "--shape", "fact", "--evidence", "third review")
+        self.assertIn("| Evidence: second review |\n| Record the clock source | fact | pending |", path.read_text())
+        for candidate in ("Pin the fixture clock", "Record the clock source"):
+            self.call("workflow_task.py", "learn-decide", path.stem, "--candidate", candidate,
+                      "--decision", "not-promoted", "--reason", "Covered by the fixture note")
+        self.close(path)
+        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
+
     def test_separator_and_empty_rows_are_not_candidates_for_checks_or_commands(self):
         path = self.make_work(close=False)
         text = path.read_text()

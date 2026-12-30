@@ -466,24 +466,27 @@ def split_markdown_table_row(line: str) -> list[str]:
 
 
 def experience_table_rows(text: str) -> list[tuple[int, list[str]]]:
-    """Candidate rows of the Experience Candidates table, each with its line number.
+    """Candidate rows, each with its line number, from every section headed Experience Candidates.
 
     Checks and commands share this one parse. A second rule for what a row is
-    lets a command write a table that the checks then refuse.
+    lets a command write a table that the checks then refuse, and reading only
+    the first section lets a later table hide an undecided candidate.
     """
     rows: list[tuple[int, list[str]]] = []
-    lines = text.splitlines()
     heading = heading_re("Experience Candidates")
-    start = next((index for index, line in enumerate(lines) if heading.match(line)), len(lines))
-    for index in range(start + 1, len(lines)):
-        if lines[index].startswith("## "):
-            break
-        cells = split_markdown_table_row(lines[index])
-        if len(cells) < 5 or cells[0] == "Candidate":
-            continue
-        if all(not cell or set(cell) <= {"-", ":"} for cell in cells):
-            continue  # the separator under the header, whatever its alignment, or an empty row
-        rows.append((index, cells))
+    inside = False
+    for index, line in enumerate(text.splitlines()):
+        if heading.match(line):
+            inside = True
+        elif line.startswith("## "):
+            inside = False
+        elif inside:
+            cells = split_markdown_table_row(line)
+            if len(cells) < 5 or cells[0] == "Candidate":
+                continue
+            if all(not cell or set(cell) <= {"-", ":"} for cell in cells):
+                continue  # the separator under the header, whatever its alignment, or an empty row
+            rows.append((index, cells))
     return rows
 
 
