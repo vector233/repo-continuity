@@ -67,7 +67,7 @@ Archive metadata at the stable path:
 | `archive_summary` | concise result and the location of still-applicable knowledge |
 | `archive_reason` | why the body is no longer needed during ordinary work |
 
-Repeated archival is a no-op. Restore only after checking the stored bytes against their checksum; restore preserves the original terminal or retired state. Reopening is a separate deliberate update. Restoring and archiving changed content creates a different snapshot; old evidence is retained. Do not automatically delete history by age or rewrite Git history.
+Repeated archival is a no-op. Restore only after checking the stored bytes against their checksum; restore preserves the original terminal or retired state. Reopening is a separate deliberate update. Restore replaces the stable source with the snapshot, so it applies only while that source is still the archived summary in its archived state. A note that has become current again keeps its new body: remove its archive metadata and cite the earlier revision with a normal link to the snapshot. Restoring and archiving changed content creates a different snapshot; old evidence is retained. Do not automatically delete history by age or rewrite Git history.
 
 The same contract can be performed manually: preserve the original bytes, calculate their checksum with a standard Git/OS tool, keep the stable source metadata and headings, add the summary and reference, and update the route. Review all files together; the Companion Skill scripts are optional conveniences.
 

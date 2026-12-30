@@ -15,8 +15,9 @@ from datetime import date
 from pathlib import Path
 
 from workflow_archive import (ARCHIVE_ROOT, ArchiveError, archive_reference,
-                              open_artifacts, route_matches, route_path, safe_path,
-                              scoped_artifacts, validate_terminal_evidence)
+                              open_artifacts, reopened_archive_conflict, route_matches,
+                              route_path, safe_path, scoped_artifacts,
+                              snapshot_field_conflict, validate_terminal_evidence)
 
 
 CORE_FILES = (
@@ -708,8 +709,9 @@ def check_lifecycle(root: Path, findings: list[Finding], full: bool = False) -> 
         for field in ("archive_summary", "archive_reason", "archive_sha256", "archived_at"):
             if not field_value(text, field):
                 add(findings, "ERROR", f"archived record is missing {field}", rel_path)
-        if field_value(text, "status") not in TERMINAL_STATES | {"superseded", "deprecated", "retired"}:
-            add(findings, "ERROR", "restore archived content before reopening or reactivating it", rel_path)
+        reopened = reopened_archive_conflict(text)
+        if reopened:
+            add(findings, "ERROR", reopened, rel_path)
         try:
             snapshot = archive_reference(root, text)
             if not re.fullmatch(r"[0-9a-f]{64}", field_value(text, "archive_sha256") or ""):
@@ -721,9 +723,9 @@ def check_lifecycle(root: Path, findings: list[Finding], full: bool = False) -> 
                 if hashlib.sha256(original).hexdigest() != field_value(text, "archive_sha256"):
                     raise ArchiveError("archive checksum mismatch")
                 evidence = original.decode("utf-8")
-                for field in ("work_id", "initiative_id", "depends_on", "status", "route"):
-                    if field_value(text, field) != field_value(evidence, field):
-                        raise ArchiveError(f"archived {field} differs from original; restore before changing task state")
+                diverged = snapshot_field_conflict(text, evidence)
+                if diverged and not reopened:
+                    raise ArchiveError(diverged)
                 if path.parent == root / "zettelkasten/work":
                     validate_terminal_evidence(path, evidence)
         except (ArchiveError, UnicodeError) as exc:

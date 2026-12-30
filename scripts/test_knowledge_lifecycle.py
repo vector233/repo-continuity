@@ -359,6 +359,31 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(len(doctor.status_payload(self.root, False)["active_work"]), 1)
         self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
 
+    def test_restore_and_repeated_archive_refuse_a_reopened_or_diverged_source(self):
+        note = self.root / "zettelkasten/old-guidance.md"
+        note.write_text("---\ntitle: Old guidance\nstatus: retired\n---\n\n# Old guidance\n\n" + "Old details.\n" * 100)
+        self.archive(note)
+        snapshot = self.snapshot(note)
+        evidence = snapshot.read_bytes()
+        relative = str(note.relative_to(self.root))
+        note.write_text(note.read_text().replace("status: retired", "status: active") + "\nNew current guidance.\n")
+        live = note.read_bytes()
+        for arguments in (("restore", relative, "--dry-run"), ("restore", relative)):
+            result = self.call("workflow_archive.py", *arguments, expected=1)
+            self.assertIn("remove the archive fields", result.stderr)
+        self.assertIn("remove the archive fields", self.archive(note, expected=1).stderr)
+        self.assertEqual(note.read_bytes(), live)
+        self.assertEqual(snapshot.read_bytes(), evidence)
+        code, output = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("remove the archive fields", output)
+        note.write_text(note.read_text().replace("status: active", "status: deprecated"))
+        diverged = note.read_bytes()
+        result = self.call("workflow_archive.py", "restore", relative, expected=1)
+        self.assertIn("archived status differs from the snapshot", result.stderr)
+        self.assertEqual(note.read_bytes(), diverged)
+        self.assertEqual(snapshot.read_bytes(), evidence)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,6 +19,8 @@ ARCHIVE_ROOT = Path("zettelkasten/archive")
 ARTIFACT_ID = re.compile(r"^(?:WORK|INITIATIVE)-[0-9]{14}-[a-z0-9][a-z0-9-]*$")
 OPEN_STATES = {"backlog", "active", "blocked", "review"}
 TERMINAL_STATES = {"done", "cancelled"}
+RETIRED_STATES = {"superseded", "deprecated", "retired"}
+ARCHIVED_FIELDS = ("work_id", "initiative_id", "depends_on", "status", "route")
 ROUTE_README = "# Open Work Routes\n\nRouting status: ready\n\nEach `*.ref.md` points to one open WORK or Initiative. Status and task state remain in the stable source. See [[knowledge-lifecycle]].\n"
 
 
@@ -191,6 +193,39 @@ def archive_reference(root: Path, text: str) -> Path:
     return path
 
 
+def reopened_archive_conflict(text: str) -> str | None:
+    """Explain why a source that references an archive is no longer its archived summary."""
+    from workflow_doctor import field_value
+
+    status = field_value(text, "status")
+    if status in TERMINAL_STATES | RETIRED_STATES:
+        return None
+    return (f"source with archive_ref is {status or 'missing a status'}; return it to its archived "
+            "status and restore before reopening, or remove the archive fields when it now holds current content")
+
+
+def snapshot_field_conflict(text: str, evidence: str) -> str | None:
+    """Explain which identity or state field no longer matches the archived original."""
+    from workflow_doctor import field_value
+
+    for field in ARCHIVED_FIELDS:
+        if field_value(text, field) != field_value(evidence, field):
+            return (f"archived {field} differs from the snapshot; return it to the archived value and "
+                    "restore before changing it, or remove the archive fields when this source now holds current content")
+    return None
+
+
+def require_archived_summary(text: str, original: bytes) -> None:
+    """Refuse to treat a reopened or diverged source as the summary of its snapshot.
+
+    A valid checksum proves the historical bytes are intact. It does not prove
+    that the stable source may be replaced by them or is already archived.
+    """
+    conflict = reopened_archive_conflict(text) or snapshot_field_conflict(text, original.decode("utf-8"))
+    if conflict:
+        raise ArchiveError(conflict)
+
+
 def validate_terminal_evidence(source: Path, text: str) -> None:
     """Validate the record being compacted without reading unrelated historical work."""
     from workflow_doctor import (EXPERIENCE_DECISIONS, WORK_REQUIRED_SECTIONS,
@@ -246,8 +281,10 @@ def archive_plan(root: Path, source: Path, summary: str, reason: str) -> dict[Pa
     text = original.decode("utf-8")
     if field_value(text, "archive_ref"):
         snapshot = archive_reference(root, text)
-        if hashlib.sha256(snapshot.read_bytes()).hexdigest() != field_value(text, "archive_sha256"):
+        archived = snapshot.read_bytes()
+        if hashlib.sha256(archived).hexdigest() != field_value(text, "archive_sha256"):
             raise ArchiveError("archive checksum mismatch")
+        require_archived_summary(text, archived)
         return {}  # Repeating archive never creates another snapshot.
     if not summary.strip() or not reason.strip():
         raise ArchiveError("archive needs a concise outcome summary and a reason")
@@ -379,6 +416,7 @@ def main() -> int:
                 original = snapshot.read_bytes()
                 if hashlib.sha256(original).hexdigest() != field_value(text, "archive_sha256"):
                     raise ArchiveError("archive checksum mismatch; refusing to restore")
+                require_archived_summary(text, original)
                 changes = {source: original}
                 # Restoring content preserves its terminal/retired state. Reopening is separate.
         actual = {path: data for path, data in changes.items()
