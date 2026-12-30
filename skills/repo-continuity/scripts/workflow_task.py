@@ -11,7 +11,7 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-from workflow_archive import ArchiveError, safe_path, write_artifact
+from workflow_archive import ArchiveError, has_unchecked_acceptance, safe_path, write_artifact
 
 
 SAFE_SLUG_RE = re.compile(r"[^a-z0-9-]+")
@@ -654,6 +654,8 @@ def command_close(args: argparse.Namespace) -> int:
         raise WorkflowTaskError("experience candidates still contain a pending decision")
     if frontmatter_field(text, "route") == "governed" and has_pending_governed_gate(text):
         raise WorkflowTaskError("governed gates still contain a pending gate")
+    if has_unchecked_acceptance(text):
+        raise WorkflowTaskError("acceptance criteria are still unchecked; resolve each one before closing")
     text = set_frontmatter_field(text, "status", "done")
     text = set_frontmatter_field(text, "next_action", "none")
     text = set_frontmatter_field(text, "last_verified_at", date.today().isoformat())

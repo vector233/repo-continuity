@@ -412,6 +412,23 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual([Path(row["worktree"]).name for row in payload["unreadable_worktrees"]], ["other"])
         self.assertIn("routing is missing", payload["unreadable_worktrees"][0]["reason"])
 
+    def close(self, path, expected=0):
+        return self.call("workflow_task.py", "close", path.stem, "--acceptance-complete", "--gates-closed",
+                         "--promotion-complete", "--writeback-complete", "--integration-result", "Verified fixture",
+                         expected=expected)
+
+    def test_close_refuses_unchecked_acceptance_and_keeps_the_route(self):
+        path = self.make_work(close=False)
+        self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
+        path.write_text(path.read_text().replace("- [x] Criterion 2", "- [ ] Criterion 2"))
+        before = path.read_bytes()
+        self.assertIn("unchecked", self.close(path, expected=1).stderr)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertTrue(archive.route_path(self.root, path).is_file())
+        path.write_text(path.read_text().replace("- [ ] Criterion 2", "- [x] Criterion 2"))
+        self.close(path)
+        self.assertFalse(archive.route_path(self.root, path).exists())
+
 
 if __name__ == "__main__":
     unittest.main()

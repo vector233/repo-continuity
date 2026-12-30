@@ -226,6 +226,12 @@ def require_archived_summary(text: str, original: bytes) -> None:
         raise ArchiveError(conflict)
 
 
+def has_unchecked_acceptance(text: str, heading: str = "Goal And Acceptance") -> bool:
+    from workflow_doctor import section_body
+
+    return bool(re.search(r"^- \[ \]", section_body(text, heading), re.MULTILINE))
+
+
 def validate_terminal_evidence(source: Path, text: str) -> None:
     """Validate the record being compacted without reading unrelated historical work."""
     from workflow_doctor import (EXPERIENCE_DECISIONS, WORK_REQUIRED_SECTIONS,
@@ -261,15 +267,14 @@ def validate_terminal_evidence(source: Path, text: str) -> None:
             for label in ("Acceptance complete", "Required gates closed", "Durable writeback complete"):
                 if not re.search(rf"^- {label}: yes\s*$", section_body(text, "Closure"), re.MULTILINE | re.IGNORECASE):
                     raise ArchiveError(f"closed work is missing {label}: yes")
-            acceptance = section_body(text, "Goal And Acceptance")
-            if re.search(r"^- \[ \]", acceptance, re.MULTILINE):
+            if has_unchecked_acceptance(text):
                 raise ArchiveError("resolve unchecked acceptance criteria before archival")
     else:
         if has_pending_initiative_gate(text):
             raise ArchiveError("resolve pending shared gates before archival")
         if not re.search(r"^- Final outcome:[ \t]*\S.*$", section_body(text, "Integration And Closure"), re.MULTILINE):
             raise ArchiveError("record the Initiative final outcome or cancellation disposition")
-        if field_value(text, "status") == "done" and re.search(r"^- \[ \]", section_body(text, "Overall Acceptance"), re.MULTILINE):
+        if field_value(text, "status") == "done" and has_unchecked_acceptance(text, "Overall Acceptance"):
             raise ArchiveError("resolve unchecked overall acceptance before archival")
 
 

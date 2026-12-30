@@ -988,21 +988,29 @@ def exercise_work_cli(target: Path, work_id: str) -> None:
         ],
         cwd=target,
     )
-    run(
-        [
-            sys.executable,
-            str(WORKFLOW_TASK),
-            "close",
-            close_id,
-            "--acceptance-complete",
-            "--gates-closed",
-            "--promotion-complete",
-            "--writeback-complete",
-            "--integration-result",
-            "validated on task branch",
-        ],
-        cwd=target,
+    close_command = [
+        sys.executable,
+        str(WORKFLOW_TASK),
+        "close",
+        close_id,
+        "--acceptance-complete",
+        "--gates-closed",
+        "--promotion-complete",
+        "--writeback-complete",
+        "--integration-result",
+        "validated on task branch",
+    ]
+    unchecked_close = run(close_command, cwd=target, expected=1)
+    require(
+        "acceptance criteria are still unchecked" in unchecked_close.stderr,
+        "WORK CLI closed a task with unchecked acceptance criteria",
     )
+    require(
+        (target / f"zettelkasten/work/active/{close_id}.ref.md").is_file(),
+        "a refused close removed the open route",
+    )
+    close_path.write_text(close_path.read_text().replace("- [ ] Criterion", "- [x] Criterion"))
+    run(close_command, cwd=target)
     require('status: "done"' in close_path.read_text(), "WORK CLI did not close the task")
 
 
