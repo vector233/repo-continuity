@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
 
-from workflow_archive import (ARCHIVE_ROOT, ArchiveError, archive_reference,
+from workflow_archive import (ARCHIVE_ROOT, OPEN_STATES, ArchiveError, archive_reference,
                               open_artifacts, reopened_archive_conflict, route_matches,
                               route_notes, route_path, safe_path, scoped_artifacts,
                               snapshot_field_conflict, validate_terminal_evidence)
@@ -867,31 +867,37 @@ def check_project_skills(root: Path, findings: list[Finding]) -> None:
             check_row(row, relative(root, skill_file))
 
 
-def collect_work_records(root: Path) -> tuple[list[WorkRecord], list[str]]:
-    """Return the work declared on this checkout's branch, and the work that declares none.
+def collect_work_records(root: Path) -> tuple[list[WorkRecord], list[str], bool]:
+    """Return the work in progress on this checkout's branch, the open work that declares no
+    branch, and whether any open work declares this branch.
 
     A record without a branch is never evidence about the current checkout:
     presenting it with this branch and HEAD would bind unrelated work to it.
+    Backlog work is open but not in progress: it claims its branch without being listed.
     """
     actual_branch = current_branch(root)
     if not actual_branch:
-        return [], []
+        return [], [], False
     dirty = worktree_is_dirty(root)
     commit = last_commit(root)
     records: list[WorkRecord] = []
     unbound: list[str] = []
+    declared_here = False
     for path in open_artifacts(root):
         if not path.name.startswith("WORK-"):
             continue
         text = read_text(path)
         status = field_value(text, "status") or "unknown"
-        if status not in ACTIVE_WORK_STATES:
+        if status not in OPEN_STATES:
             continue
         declared_branch = field_value(text, "branch") or ""
         if not declared_branch:
             unbound.append(field_value(text, "work_id") or path.stem)
             continue
         if actual_branch != declared_branch:
+            continue
+        declared_here = True
+        if status not in ACTIVE_WORK_STATES:
             continue
         records.append(
             WorkRecord(
@@ -911,7 +917,7 @@ def collect_work_records(root: Path) -> tuple[list[WorkRecord], list[str]]:
                 last_commit=commit,
             )
         )
-    return records, unbound
+    return records, unbound, declared_here
 
 
 def normalized_scope(value: str) -> str:
@@ -962,7 +968,7 @@ def status_payload(root: Path, all_worktrees: bool, full: bool = False) -> dict[
                 detached_worktrees.append(str(candidate))
                 continue
             try:
-                matched, unbound = collect_work_records(candidate)
+                matched, unbound, declared_here = collect_work_records(candidate)
             except ArchiveError as exc:
                 if candidate.resolve() == root.resolve():
                     raise
@@ -971,7 +977,7 @@ def status_payload(root: Path, all_worktrees: bool, full: bool = False) -> dict[
                 continue
             records.extend(matched)
             unbound_work.extend(work_id for work_id in unbound if work_id not in unbound_work)
-            if not matched:
+            if not declared_here:
                 unmatched_checkouts.append({"worktree": str(candidate), "branch": branch})
     initiative_rollups: list[dict[str, object]] = []
     current_artifacts = workflow_artifacts(root, full)

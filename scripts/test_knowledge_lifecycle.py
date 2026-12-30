@@ -488,12 +488,22 @@ class LifecycleTests(unittest.TestCase):
         dependent = self.root / archive.WORK_ROOT / "WORK-20260905130000-dependent.md"
         self.assertEqual(doctor.field_value(dependent.read_text(), "status"), "backlog")
         self.assertTrue(archive.route_path(self.root, dependent).is_file())
-        self.assertNotIn("incomplete dependency", self.check(full=True)[1])
+        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
+        # Waiting work claims its branch without being reported as in progress.
+        payload = doctor.status_payload(self.root, False)
+        self.assertEqual((payload["active_work"], payload["unbound_work"], payload["unmatched_checkouts"]), ([], [], []))
+        archive.write_artifact(self.root, dependent, task.set_frontmatter_field(dependent.read_text(), "branch", ""))
+        payload = doctor.status_payload(self.root, False)
+        self.assertEqual(payload["unbound_work"], [dependent.stem])
+        self.assertEqual([row["branch"] for row in payload["unmatched_checkouts"]], ["task/dependent"])
         self.git("switch", "-c", "task/ready")
         created = json.loads(self.call(
             "workflow_task.py", "new", "ready", "--id", "WORK-20260905140000-ready",
             "--owned-path", "src/ready", "--depends-on", finished.stem, "--json").stdout)
         self.assertEqual(created["status"], "active")
+        ready = self.root / archive.WORK_ROOT / "WORK-20260905140000-ready.md"
+        self.assertEqual(doctor.field_value(ready.read_text(), "status"), "active")
+        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
 
     def test_doctor_checks_a_project_skill_that_the_index_links_to(self):
         index = self.root / "project-skills/INDEX.md"
