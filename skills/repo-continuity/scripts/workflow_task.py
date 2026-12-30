@@ -398,12 +398,18 @@ def command_new(args: argparse.Namespace) -> int:
             raise WorkflowTaskError(f"WORK dependency does not exist: {dependency_id}")
         if dependency_id not in dependencies:
             dependencies.append(dependency_id)
+    # A dependent WORK stays in the backlog until every prerequisite is done.
+    waiting = any(
+        frontmatter_field(work_path(root, dependency).read_text(encoding="utf-8"), "status") != "done"
+        for dependency in dependencies
+    )
+    status = "backlog" if waiting else "active"
     text = template.read_text(encoding="utf-8")
     replacements = {
         "title: Work Item Title": f"title: {json.dumps(title, ensure_ascii=True)}",
         "# Work Item Title": f"# {title}",
         "WORK-YYYYMMDDHHMMSS-short-name": work_id,
-        "status: backlog": "status: active",
+        "status: backlog": f"status: {status}",
         "risk: normal": f"risk: {json.dumps(single_line(args.risk), ensure_ascii=False)}",
         "branch: task/work-id-short-name": f"branch: {json.dumps(branch)}",
         "worktree: current": f"worktree: {json.dumps(args.worktree)}",
@@ -428,6 +434,7 @@ def command_new(args: argparse.Namespace) -> int:
         {
             "work_id": work_id,
             "path": str(destination.relative_to(root)),
+            "status": status,
             "branch": branch,
             "route": args.route,
             "initiative_id": initiative_id,
@@ -738,7 +745,8 @@ def parse_args() -> argparse.Namespace:
         "--depends-on",
         action="append",
         default=[],
-        help="existing WORK ID that must complete first; repeat for multiple dependencies",
+        help="existing WORK ID that must complete first; repeat for multiple dependencies. "
+        "The new WORK stays backlog while any of them is not done",
     )
     new_parser.add_argument("--root", type=Path, default=Path.cwd())
     new_parser.add_argument("--json", action="store_true")

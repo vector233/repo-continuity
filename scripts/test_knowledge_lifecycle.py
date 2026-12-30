@@ -445,6 +445,24 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
         self.assertTrue(archive.route_path(self.root, path).is_file())
 
+    def test_new_work_stays_backlog_until_its_dependency_is_done(self):
+        unfinished = self.make_work("unfinished", close=False)
+        finished = self.make_work("finished")
+        self.git("switch", "-c", "task/dependent")
+        created = json.loads(self.call(
+            "workflow_task.py", "new", "dependent", "--id", "WORK-20260905130000-dependent",
+            "--owned-path", "src/dependent", "--depends-on", unfinished.stem, "--json").stdout)
+        self.assertEqual(created["status"], "backlog")
+        dependent = self.root / archive.WORK_ROOT / "WORK-20260905130000-dependent.md"
+        self.assertEqual(doctor.field_value(dependent.read_text(), "status"), "backlog")
+        self.assertTrue(archive.route_path(self.root, dependent).is_file())
+        self.assertNotIn("incomplete dependency", self.check(full=True)[1])
+        self.git("switch", "-c", "task/ready")
+        created = json.loads(self.call(
+            "workflow_task.py", "new", "ready", "--id", "WORK-20260905140000-ready",
+            "--owned-path", "src/ready", "--depends-on", finished.stem, "--json").stdout)
+        self.assertEqual(created["status"], "active")
+
 
 if __name__ == "__main__":
     unittest.main()
