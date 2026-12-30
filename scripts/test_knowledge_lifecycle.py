@@ -761,6 +761,26 @@ class LifecycleTests(unittest.TestCase):
         self.close(path)
         self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
 
+    def test_learning_commands_keep_the_columns_a_record_adds_to_its_table(self):
+        path = self.make_work(close=False)
+        text = path.read_text()
+        header = next(line for line in text.splitlines() if line.startswith("| Candidate |"))
+        placeholder = next(line for line in text.splitlines() if line.endswith("| pending |  |  |"))
+        table = header + "\n|---|---|---|---|---|\n" + placeholder + "\n"
+        self.assertEqual(text.count(table), 1)
+        path.write_text(text.replace(
+            table, header + " Record |\n|---|---|---|---|---|---|\n" + placeholder + " first run \\| kept |\n"
+            "| Pin the fixture clock | gotcha | pending |  | Evidence: second review | second run |\n"))
+        self.call("workflow_task.py", "learn-add", path.stem, "--candidate", "Record the clock source",
+                  "--shape", "fact", "--evidence", "third review")
+        self.assertIn("| Record the clock source | fact | pending |  | Evidence: third review | first run \\| kept |\n",
+                      path.read_text())
+        self.call("workflow_task.py", "learn-decide", path.stem, "--candidate", "Pin the fixture clock",
+                  "--decision", "not-promoted", "--reason", "Covered by the fixture note")
+        self.assertIn("| Pin the fixture clock | gotcha | not-promoted | work item "
+                      "| Evidence: second review; Outcome: Covered by the fixture note | second run |\n", path.read_text())
+        self.assertEqual(self.check()[0], 0, self.check()[1])
+
     def test_separator_and_empty_rows_are_not_candidates_for_checks_or_commands(self):
         path = self.make_work(close=False)
         text = path.read_text()

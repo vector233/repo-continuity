@@ -247,30 +247,27 @@ def experience_rows(text: str) -> list[tuple[int, list[str]]]:
     return experience_table_rows(text)
 
 
-def experience_row(
-    candidate: str,
-    shape: str,
-    decision: str,
-    destination: str,
-    result: str,
-) -> str:
+def experience_row(candidate: str, shape: str, decision: str, destination: str, result: str,
+                   extra: list[str] | tuple[str, ...] = ()) -> str:
+    """One table row. Columns a record keeps after the five standard ones are written back as they were."""
     return "| " + " | ".join(
         markdown_cell(value)
-        for value in (candidate, shape, decision, destination, result)
+        for value in (candidate, shape, decision, destination, result, *extra)
     ) + " |"
 
 
-def replace_or_append_experience_row(text: str, row: str) -> str:
+def replace_or_append_experience_row(text: str, *values: str) -> str:
     lines = text.splitlines()
     rows = experience_rows(text)
     placeholder = next(
-        (index for index, cells in rows if not cells[0] and cells[2].lower() == "pending"),
+        ((index, cells) for index, cells in rows if not cells[0] and cells[2].lower() == "pending"),
         None,
     )
     if placeholder is not None:
-        lines[placeholder] = row
+        index, cells = placeholder
+        lines[index] = experience_row(*values, extra=cells[5:])
     elif rows:
-        lines.insert(rows[-1][0] + 1, row)
+        lines.insert(rows[-1][0] + 1, experience_row(*values))
     else:
         raise WorkflowTaskError("Experience Candidates table is missing its writable row")
     return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
@@ -505,14 +502,8 @@ def command_learn_add(args: argparse.Namespace) -> int:
     destination = ""
     if args.destination:
         destination = "; ".join(destination_paths(args.destination))
-    row = experience_row(
-        candidate,
-        args.shape,
-        "pending",
-        destination,
-        f"Evidence: {evidence}",
-    )
-    write_artifact(root, path, replace_or_append_experience_row(text, row))
+    write_artifact(root, path, replace_or_append_experience_row(
+        text, candidate, args.shape, "pending", destination, f"Evidence: {evidence}"))
     write_result(
         {
             "work_id": args.work_id,
@@ -535,14 +526,8 @@ def command_learn_none(args: argparse.Namespace) -> int:
     reason = single_line(args.reason)
     if not reason:
         raise WorkflowTaskError("reason must not be empty")
-    row = experience_row(
-        "No reusable lesson",
-        "fact",
-        "not-promoted",
-        "work item",
-        f"Learning Check: {reason}",
-    )
-    write_artifact(root, path, replace_or_append_experience_row(text, row))
+    write_artifact(root, path, replace_or_append_experience_row(
+        text, "No reusable lesson", "fact", "not-promoted", "work item", f"Learning Check: {reason}"))
     write_result(
         {
             "work_id": args.work_id,
@@ -597,7 +582,7 @@ def command_learn_decide(args: argparse.Namespace) -> int:
     previous = cells[4]
     outcome = f"{previous}; Outcome: {reason}" if previous else reason
     lines = text.splitlines()
-    lines[index] = experience_row(candidate, cells[1], args.decision, destination, outcome)
+    lines[index] = experience_row(candidate, cells[1], args.decision, destination, outcome, cells[5:])
     updated = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
     write_artifact(root, path, updated)
     write_result(
