@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import hashlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -383,6 +384,33 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn("archived status differs from the snapshot", result.stderr)
         self.assertEqual(note.read_bytes(), diverged)
         self.assertEqual(snapshot.read_bytes(), evidence)
+
+    def test_status_matches_work_only_by_its_declared_branch(self):
+        bound = self.make_work("bound", close=False)
+        unbound = self.make_work("unbound", close=False)
+        archive.write_artifact(self.root, unbound, task.set_frontmatter_field(unbound.read_text(), "branch", ""))
+        payload = doctor.status_payload(self.root, False)
+        self.assertEqual([row["work_id"] for row in payload["active_work"]], [bound.stem])
+        self.assertEqual(payload["unbound_work"], [unbound.stem])
+        self.assertEqual(payload["unmatched_checkouts"], [])
+        self.git("switch", "-c", "task/unrelated")
+        payload = doctor.status_payload(self.root, False)
+        self.assertEqual(payload["active_work"], [])
+        self.assertEqual(payload["unbound_work"], [unbound.stem])
+        self.assertEqual([row["branch"] for row in payload["unmatched_checkouts"]], ["task/unrelated"])
+        result = self.call("workflow_doctor.py", "--status")
+        self.assertIn("No open work declares branch task/unrelated", result.stdout)
+        self.assertIn(unbound.stem, result.stdout)
+
+    def test_all_worktrees_reports_a_worktree_without_routes(self):
+        current = self.make_work("current", close=False)
+        other = Path(self.temporary.name) / "other"
+        self.git("worktree", "add", "-q", str(other), "-b", "task/other", "main")
+        shutil.rmtree(other / archive.ACTIVE_ROOT)
+        payload = json.loads(self.call("workflow_doctor.py", "--status", "--all-worktrees", "--json").stdout)
+        self.assertEqual([row["work_id"] for row in payload["active_work"]], [current.stem])
+        self.assertEqual([Path(row["worktree"]).name for row in payload["unreadable_worktrees"]], ["other"])
+        self.assertIn("routing is missing", payload["unreadable_worktrees"][0]["reason"])
 
 
 if __name__ == "__main__":

@@ -844,13 +844,19 @@ def check_project_skills(root: Path, findings: list[Finding]) -> None:
             add(findings, "WARN", "project Skill should not include an auxiliary README.md", relative(root, directory / "README.md"))
 
 
-def collect_work_records(root: Path) -> list[WorkRecord]:
+def collect_work_records(root: Path) -> tuple[list[WorkRecord], list[str]]:
+    """Return the work declared on this checkout's branch, and the work that declares none.
+
+    A record without a branch is never evidence about the current checkout:
+    presenting it with this branch and HEAD would bind unrelated work to it.
+    """
     actual_branch = current_branch(root)
     if not actual_branch:
-        return []
+        return [], []
     dirty = worktree_is_dirty(root)
     commit = last_commit(root)
     records: list[WorkRecord] = []
+    unbound: list[str] = []
     for path in open_artifacts(root):
         if not path.name.startswith("WORK-"):
             continue
@@ -859,7 +865,10 @@ def collect_work_records(root: Path) -> list[WorkRecord]:
         if status not in ACTIVE_WORK_STATES:
             continue
         declared_branch = field_value(text, "branch") or ""
-        if actual_branch and declared_branch and actual_branch != declared_branch:
+        if not declared_branch:
+            unbound.append(field_value(text, "work_id") or path.stem)
+            continue
+        if actual_branch != declared_branch:
             continue
         records.append(
             WorkRecord(
@@ -879,7 +888,7 @@ def collect_work_records(root: Path) -> list[WorkRecord]:
                 last_commit=commit,
             )
         )
-    return records
+    return records, unbound
 
 
 def normalized_scope(value: str) -> str:
@@ -919,13 +928,28 @@ def find_scope_overlaps(records: list[WorkRecord]) -> list[dict[str, object]]:
 def status_payload(root: Path, all_worktrees: bool, full: bool = False) -> dict[str, object]:
     roots = registered_worktrees(root) if all_worktrees else [root]
     records: list[WorkRecord] = []
+    unbound_work: list[str] = []
+    unmatched_checkouts: list[dict[str, str]] = []
+    unreadable_worktrees: list[dict[str, str]] = []
     detached_worktrees: list[str] = []
     for candidate in roots:
         if candidate.is_dir():
-            if not current_branch(candidate):
+            branch = current_branch(candidate)
+            if not branch:
                 detached_worktrees.append(str(candidate))
                 continue
-            records.extend(collect_work_records(candidate))
+            try:
+                matched, unbound = collect_work_records(candidate)
+            except ArchiveError as exc:
+                if candidate.resolve() == root.resolve():
+                    raise
+                # Another worktree without routes must not hide every other result.
+                unreadable_worktrees.append({"worktree": str(candidate), "reason": str(exc)})
+                continue
+            records.extend(matched)
+            unbound_work.extend(work_id for work_id in unbound if work_id not in unbound_work)
+            if not matched:
+                unmatched_checkouts.append({"worktree": str(candidate), "branch": branch})
     initiative_rollups: list[dict[str, object]] = []
     current_artifacts = workflow_artifacts(root, full)
     current_works = {
@@ -962,9 +986,12 @@ def status_payload(root: Path, all_worktrees: bool, full: bool = False) -> dict[
         "all_worktrees": all_worktrees,
         "initiatives": initiative_rollups,
         "active_work": [asdict(record) for record in records],
+        "unbound_work": unbound_work,
+        "unmatched_checkouts": unmatched_checkouts,
         "scope_overlaps": find_scope_overlaps(records),
         "unscoped_work": [record.work_id for record in records if not record.owned_paths],
         "detached_worktrees": detached_worktrees,
+        "unreadable_worktrees": unreadable_worktrees,
     }
 
 
@@ -995,12 +1022,18 @@ def print_status(root: Path, all_worktrees: bool, as_json: bool, full: bool = Fa
             f"- {record['work_id']}: {record['status']}; branch={record['declared_branch'] or 'unknown'}; "
             f"worktree={record['worktree']}; {marker}; next={record['next_action'] or 'unspecified'}"
         )
+    for checkout in payload["unmatched_checkouts"]:
+        print(f"No open work declares branch {checkout['branch']}: {checkout['worktree']}")
+    if payload["unbound_work"]:
+        print("Open work without a branch (select by ID, never by checkout): " + ", ".join(payload["unbound_work"]))
     for overlap in payload["scope_overlaps"]:
         print(f"WARN: scope overlap {overlap['left']} / {overlap['right']}: {', '.join(overlap['paths'])}")
     if payload["unscoped_work"]:
         print("WARN: active work without owned paths: " + ", ".join(payload["unscoped_work"]))
     for worktree in payload["detached_worktrees"]:
         print(f"WARN: detached worktree has no branch-matched active work: {worktree}")
+    for worktree in payload["unreadable_worktrees"]:
+        print(f"WARN: worktree was skipped: {worktree['worktree']}: {worktree['reason']}")
 
 
 def print_findings(root: Path, findings: list[Finding]) -> None:
