@@ -164,14 +164,15 @@ def section_span(text: str, section: str) -> tuple[int, int]:
     return heading.end(), heading.end() + following.start() if following else len(text)
 
 
-def bullet_re(label: str) -> re.Pattern[str]:
-    """One top-level bullet together with the indented lines that continue it."""
-    return re.compile(rf"^- {re.escape(label)}:(?P<value>.*(?:\n[ \t]+\S.*)*)$", re.MULTILINE)
+def bullet_re(label: str, *, continued: bool) -> re.Pattern[str]:
+    """One top-level bullet, together with the indented lines that continue it when the whole value is meant."""
+    continuation = r"(?:\n[ \t]+\S.*)*" if continued else ""
+    return re.compile(rf"^- {re.escape(label)}:(?P<value>.*{continuation})$", re.MULTILINE)
 
 
 def section_bullet(text: str, section: str, label: str) -> str | None:
     start, end = section_span(text, section)
-    match = bullet_re(label).search(text[start:end])
+    match = bullet_re(label, continued=True).search(text[start:end])
     return match.group("value").strip() if match else None
 
 
@@ -190,11 +191,13 @@ def append_bullet(body: str, bullet: str) -> str:
     return "\n".join(lines)
 
 
-def set_section_bullet(text: str, section: str, label: str, value: str, *, add_missing: bool = False) -> str:
+def set_section_bullet(text: str, section: str, label: str, value: str, *,
+                       add_missing: bool = False, continued: bool = False) -> str:
+    """Set a label's line. Indented lines under it stay, as evidence, unless the whole value is replaced."""
     start, end = section_span(text, section)
     body = text[start:end]
     replacement = f"- {label}: {single_line(value)}"
-    pattern = bullet_re(label)
+    pattern = bullet_re(label, continued=continued)
     if pattern.search(body):
         body = pattern.sub(lambda _: replacement, body, count=1)
     elif add_missing:
@@ -527,10 +530,10 @@ def command_checkpoint(args: argparse.Namespace) -> int:
     if args.risks or not section_bullet(text, "Context Checkpoint", "Risks or unresolved decisions"):
         checkpoint_values["Risks or unresolved decisions"] = args.risks or "none known"
     for label, value in checkpoint_values.items():
-        text = set_section_bullet(text, "Context Checkpoint", label, value, add_missing=True)
+        text = set_section_bullet(text, "Context Checkpoint", label, value, add_missing=True, continued=True)
     # next_action in the frontmatter is authoritative; mirror it only where the record keeps the line.
     if section_bullet(text, "Context Checkpoint", "Next allowed action") is not None:
-        text = set_section_bullet(text, "Context Checkpoint", "Next allowed action", args.next_action)
+        text = set_section_bullet(text, "Context Checkpoint", "Next allowed action", args.next_action, continued=True)
     write_artifact(root, path, text)
     write_result(
         {

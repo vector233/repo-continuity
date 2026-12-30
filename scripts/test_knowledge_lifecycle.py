@@ -451,6 +451,16 @@ class LifecycleTests(unittest.TestCase):
         self.close(path)
         self.assertFalse(archive.route_path(self.root, path).exists())
 
+    def test_close_keeps_the_evidence_written_under_a_closure_label(self):
+        path = self.make_work(close=False)
+        self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
+        evidence = "  - Offline validation only; the production check stays with the release owner.\n"
+        text = path.read_text()
+        self.assertIn("- Acceptance complete: yes / no\n", text)
+        path.write_text(text.replace("- Acceptance complete: yes / no\n", "- Acceptance complete: yes / no\n" + evidence))
+        self.close(path)
+        self.assertIn("- Acceptance complete: yes\n" + evidence + "- Required gates closed: yes\n", path.read_text())
+
     def test_invalid_learning_decision_is_not_a_completed_learning_check(self):
         self.assertEqual(doctor.EXPERIENCE_DECISIONS, {"pending", *task.EXPERIENCE_DECISIONS})
         path = self.make_work(close=False)
