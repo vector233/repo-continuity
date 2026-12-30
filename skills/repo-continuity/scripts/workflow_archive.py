@@ -20,7 +20,10 @@ ARTIFACT_ID = re.compile(r"^(?:WORK|INITIATIVE)-[0-9]{14}-[a-z0-9][a-z0-9-]*$")
 OPEN_STATES = {"backlog", "active", "blocked", "review"}
 TERMINAL_STATES = {"done", "cancelled"}
 RETIRED_STATES = {"superseded", "deprecated", "retired"}
-ARCHIVED_FIELDS = ("work_id", "initiative_id", "depends_on", "status", "route")
+ARCHIVED_FIELDS = ("work_id", "initiative_id", "external_parent", "status", "route")
+RESTORE_REPLACES = ("Restore replaces the whole file with the snapshot: if only {changed} changed, set it back and "
+                    "restore first; if the file now holds content to keep, remove its archive fields and link "
+                    "the snapshot as history")
 ROUTE_README = "# Open Work Routes\n\nRouting status: ready\n\nEach `*.ref.md` points to one open WORK or Initiative. Status and task state remain in the stable source. See [[knowledge-lifecycle]].\n"
 
 
@@ -200,19 +203,20 @@ def reopened_archive_conflict(text: str) -> str | None:
     status = field_value(text, "status")
     if status in TERMINAL_STATES | RETIRED_STATES:
         return None
-    return (f"source with archive_ref is {status or 'missing a status'}; return it to its archived "
-            "status and restore before reopening, or remove the archive fields when it now holds current content")
+    return (f"source with archive_ref is {status or 'missing a status'}, not an archived summary. "
+            + RESTORE_REPLACES.format(changed="the status"))
 
 
 def snapshot_field_conflict(text: str, evidence: str) -> str | None:
-    """Explain which identity or state field no longer matches the archived original."""
-    from workflow_doctor import field_value
+    """Name a field the frontmatter no longer shares with its snapshot. The body is not compared."""
+    from workflow_doctor import field_list, field_value
 
-    for field in ARCHIVED_FIELDS:
-        if field_value(text, field) != field_value(evidence, field):
-            return (f"archived {field} differs from the snapshot; return it to the archived value and "
-                    "restore before changing it, or remove the archive fields when this source now holds current content")
-    return None
+    changed = [field for field in ARCHIVED_FIELDS if field_value(text, field) != field_value(evidence, field)]
+    if field_list(text, "depends_on") != field_list(evidence, "depends_on"):
+        changed.append("depends_on")
+    if not changed:
+        return None
+    return f"archived {changed[0]} differs from the snapshot. " + RESTORE_REPLACES.format(changed="that field")
 
 
 def require_archived_summary(text: str, original: bytes) -> None:

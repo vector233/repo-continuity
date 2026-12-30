@@ -371,19 +371,41 @@ class LifecycleTests(unittest.TestCase):
         live = note.read_bytes()
         for arguments in (("restore", relative, "--dry-run"), ("restore", relative)):
             result = self.call("workflow_archive.py", *arguments, expected=1)
-            self.assertIn("remove the archive fields", result.stderr)
-        self.assertIn("remove the archive fields", self.archive(note, expected=1).stderr)
+            self.assertIn("remove its archive fields", result.stderr)
+        self.assertIn("remove its archive fields", self.archive(note, expected=1).stderr)
         self.assertEqual(note.read_bytes(), live)
         self.assertEqual(snapshot.read_bytes(), evidence)
         code, output = self.check()
         self.assertEqual(code, 1)
-        self.assertIn("remove the archive fields", output)
+        self.assertIn("remove its archive fields", output)
         note.write_text(note.read_text().replace("status: active", "status: deprecated"))
         diverged = note.read_bytes()
         result = self.call("workflow_archive.py", "restore", relative, expected=1)
         self.assertIn("archived status differs from the snapshot", result.stderr)
         self.assertEqual(note.read_bytes(), diverged)
         self.assertEqual(snapshot.read_bytes(), evidence)
+
+    def test_restore_refuses_a_changed_parent_or_dependency_and_accepts_a_reformatted_list(self):
+        prerequisite = self.make_work("prerequisite")
+        work = self.make_work("dependent")
+        text = task.set_frontmatter_field(work.read_text(), "external_parent", "TRACKER-1")
+        work.write_text(text.replace("depends_on: []", f'depends_on: ["{prerequisite.stem}"]'))
+        self.archive(work)
+        summary = work.read_text()
+        evidence = self.snapshot(work).read_bytes()
+        for changed, field in (
+            (summary.replace('external_parent: "TRACKER-1"', 'external_parent: "TRACKER-2"'), "external_parent"),
+            (summary.replace(f'depends_on: ["{prerequisite.stem}"]', "depends_on: []"), "depends_on"),
+        ):
+            self.assertNotEqual(changed, summary)
+            work.write_text(changed)
+            result = self.call("workflow_archive.py", "restore", work.stem, expected=1)
+            self.assertIn(f"archived {field} differs from the snapshot", result.stderr)
+            self.assertEqual(work.read_text(), changed)
+        work.write_text(summary.replace(
+            f'depends_on: ["{prerequisite.stem}"]', f"depends_on:\n  - {prerequisite.stem}"))
+        self.call("workflow_archive.py", "restore", work.stem)
+        self.assertEqual(work.read_bytes(), evidence)
 
     def test_status_matches_work_only_by_its_declared_branch(self):
         bound = self.make_work("bound", close=False)
