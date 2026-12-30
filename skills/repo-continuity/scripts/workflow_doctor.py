@@ -604,7 +604,8 @@ def check_artifacts(root: Path, findings: list[Finding], full: bool = False) -> 
         if not field_value(text, "archive_ref"):
             for section in WORK_REQUIRED_SECTIONS:
                 report_heading(findings, text, section, "work item", rel_path)
-        for cells in experience_candidate_rows(text):
+        candidates = experience_candidate_rows(text)
+        for cells in candidates:
             decision = cells[2].strip().lower()
             if decision not in EXPERIENCE_DECISIONS:
                 add(findings, "ERROR", f"invalid experience decision {decision!r}", rel_path)
@@ -638,6 +639,9 @@ def check_artifacts(root: Path, findings: list[Finding], full: bool = False) -> 
         if status == "done" and not field_value(text, "archive_ref"):
             if not PROMOTION_COMPLETE_RE.search(text):
                 add(findings, "ERROR", "closed work has incomplete Experience Promotion", rel_path)
+            if not candidates:
+                add(findings, "ERROR", "closed work has no experience candidate row; record each lesson "
+                    "or an explicit not-promoted result", rel_path)
             if has_pending_experience_decision(text):
                 add(findings, "ERROR", "closed work has a pending experience candidate", rel_path)
             if route == "governed" and has_pending_governed_gate(text):

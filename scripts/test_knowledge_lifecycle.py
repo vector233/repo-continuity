@@ -856,6 +856,24 @@ class LifecycleTests(unittest.TestCase):
                   "--shape", "fact", "--evidence", "reviewed")
         self.assertIn(started + "\n| Budget the retries | fact | pending |  | Evidence: reviewed |\n", path.read_text())
 
+    def test_doctor_reports_closed_work_that_records_no_learning_check_outcome(self):
+        path = self.make_work()
+        text = path.read_text()
+        decided = next(line for line in text.splitlines() if line.startswith("| No reusable lesson |"))
+        self.assertEqual(text.count(decided + "\n"), 1)
+        # An empty row beside a decided one is formatting, not a finding.
+        path.write_text(text.replace(decided, decided + "\n|  |  |  |  |  |"))
+        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
+        missing = (f"ERROR: {path.relative_to(self.root)}: closed work has no experience candidate row; "
+                   "record each lesson or an explicit not-promoted result")
+        # Work closed by hand with nothing recorded: an empty row only, then a bare header.
+        for table in ("|  |  |  |  |  |\n", ""):
+            with self.subTest(table=table):
+                path.write_text(text.replace(decided + "\n", table))
+                code, output = self.check(full=True)
+                self.assertEqual(code, 1)
+                self.assertEqual([line for line in output.splitlines() if line.startswith(("ERROR", "WARN"))], [missing])
+
     def test_learning_commands_keep_the_columns_a_record_adds_to_its_table(self):
         path = self.make_work(close=False)
         text = path.read_text()
