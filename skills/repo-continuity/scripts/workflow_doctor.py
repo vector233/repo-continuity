@@ -817,11 +817,11 @@ def check_project_skills(root: Path, findings: list[Finding]) -> None:
     index_path = skills_root / "INDEX.md"
     index_text = read_text(index_path) if index_path.is_file() else ""
     rows = skill_index_rows(index_text)
-    rows_by_name = {row["name"]: row for row in rows}
     skill_dirs = [path for path in sorted(skills_root.iterdir()) if path.is_dir() and not path.name.startswith(".")] if skills_root.is_dir() else []
     if skill_dirs and "| None |" in index_text:
         add(findings, "WARN", "project Skill index still contains the empty None row", relative(root, index_path))
     triggers: dict[str, str] = {}
+    checked: set[int] = set()
     today = date.today()
 
     def linked_file(row: dict[str, str]) -> Path | None:
@@ -829,6 +829,7 @@ def check_project_skills(root: Path, findings: list[Finding]) -> None:
         return Path(os.path.normpath(skills_root / target)) if target and "://" not in target else None
 
     def check_row(row: dict[str, str], rel_path: Path) -> None:
+        checked.add(id(row))
         status = row["status"]
         if status not in SKILL_STATES:
             add(findings, "ERROR", f"invalid project Skill status {status!r}", relative(root, index_path))
@@ -871,10 +872,10 @@ def check_project_skills(root: Path, findings: list[Finding]) -> None:
             add(findings, "ERROR", "project Skill description must include concrete triggers", rel_path)
         for section in SKILL_REQUIRED_SECTIONS:
             report_heading(findings, text, section, "project Skill", rel_path)
-        row = rows_by_name.get(directory.name)
-        if row is None:
+        named = [row for row in rows if row["name"] == directory.name]
+        if not named:
             add(findings, "ERROR", "project Skill is not routed from INDEX.md", rel_path)
-        else:
+        for row in named:
             linked = linked_file(row)
             if linked is not None and linked.is_file() and linked.resolve() != skill_file.resolve():
                 add(findings, "ERROR", f"project Skill index row links another file: {row['target']}", rel_path)
@@ -883,14 +884,13 @@ def check_project_skills(root: Path, findings: list[Finding]) -> None:
             add(findings, "WARN", "project Skill should not include an auxiliary README.md", relative(root, directory / "README.md"))
     # A row may link a Skill kept beside the code it serves. Its own format is that location's concern.
     local_skills = {directory.resolve() for directory in skill_dirs}
-    local_names = {directory.name for directory in skill_dirs}
     for row in rows:
         skill_file = linked_file(row)
         if skill_file is None:
             continue
         if not skill_file.is_file():
             add(findings, "ERROR", f"project Skill index links a missing file: {row['target']}", relative(root, index_path))
-        elif skill_file.resolve().parent not in local_skills and row["name"] not in local_names:
+        elif skill_file.resolve().parent not in local_skills and id(row) not in checked:
             check_row(row, relative(root, skill_file))
 
 

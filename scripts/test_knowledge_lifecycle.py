@@ -540,6 +540,15 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual([line for line in output.splitlines() if line.startswith(("ERROR", "WARN"))], [
             "ERROR: project-skills/release-notes/SKILL.md: project Skill index row links another file: "
             "../modules/billing/skills/reconcile/SKILL.md"])
+        # Every row named after a local Skill is checked, whichever comes first.
+        wrong_row = ("| [release-notes](../modules/billing/skills/reconcile/SKILL.md) | Summarise a release "
+                     f"| Hotfixes | draft | {today} | 90 |\n")
+        for pair in (wrong_row + local_row, local_row + wrong_row):
+            index.write_text(original.replace(empty, pair.rstrip("\n")))
+            self.assertEqual([line for line in self.check()[1].splitlines() if line.startswith(("ERROR", "WARN"))], [
+                "ERROR: project-skills/release-notes/SKILL.md: project Skill index row links another file: "
+                "../modules/billing/skills/reconcile/SKILL.md",
+                "ERROR: project-skills/INDEX.md: invalid project Skill status 'draft'"])
         linked.unlink()
         code, output = rows("active", today)
         self.assertEqual(code, 1)
