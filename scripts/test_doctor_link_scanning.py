@@ -90,6 +90,33 @@ def check_unclosed_fence(module) -> None:
         raise CheckFailure(f"unclosed fence must swallow to end of file, got {found}")
 
 
+def check_marker_quoted_in_a_block_does_not_end_it(module) -> None:
+    # Only a line of the same character, at least as long, with nothing after it, ends a block. Reading
+    # "~~~markdown" as the end leaves the quoted conditional outside and hides everything after the real end.
+    cases = (
+        "~~~text\n~~~markdown\n[[ -f inside ]]\n~~~\n\n[[gotchas]]\n",
+        "```\n[[ -f inside ]]\n``` not the end\n[[ -d inside ]]\n```\n\n[[gotchas]]\n",
+        "````\n```\n[[ -f inside ]]\n```\n````\n\n[[gotchas]]\n",
+        "```\n[[ -f inside ]]\n`````\n\n[[gotchas]]\n",
+    )
+    for text in cases:
+        found = targets(module, text)
+        if found != ["gotchas"]:
+            raise CheckFailure(f"a block must end only at its own closing fence, got {found} for {text!r}")
+
+
+def check_code_span_at_line_start_opens_no_block(module) -> None:
+    # The info string of a backtick fence holds no backtick, so this line is a code span and the link after it is real.
+    for text in ("```git status``` prints the state.\n\n[[project]]\n", "````a````\n[[project]]\n"):
+        found = targets(module, text)
+        if found != ["project"]:
+            raise CheckFailure(f"a code span that starts a line must not open a block, got {found} for {text!r}")
+    # A tilde fence may carry backticks in its info string.
+    found = targets(module, "~~~ a`b\n[[ -f x ]]\n~~~\n[[project]]\n")
+    if found != ["project"]:
+        raise CheckFailure(f"a tilde fence with a backtick in its info string is a block, got {found}")
+
+
 def main() -> int:
     try:
         module = load_doctor()
@@ -99,6 +126,8 @@ def main() -> int:
         check_real_links_survive(module)
         check_line_numbers_preserved(module)
         check_unclosed_fence(module)
+        check_marker_quoted_in_a_block_does_not_end_it(module)
+        check_code_span_at_line_start_opens_no_block(module)
     except CheckFailure as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

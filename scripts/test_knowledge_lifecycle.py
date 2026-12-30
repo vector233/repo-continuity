@@ -866,6 +866,38 @@ class LifecycleTests(unittest.TestCase):
         self.close(path)
         self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
 
+    def test_a_fence_marker_quoted_in_a_block_does_not_hide_the_real_table(self):
+        path = self.make_work(close=False)
+        text = path.read_text()
+        header = next(line for line in text.splitlines() if line.startswith("| Candidate |"))
+        placeholder = next(line for line in text.splitlines() if line.endswith("| pending |  |  |"))
+        head = header + "\n|---|---|---|---|---|\n"
+        self.assertEqual(text.count(head + placeholder + "\n"), 1)
+        real = head + "| Budget the retries | rule | pending |  | Evidence: collect traces |\n"
+        # The block quotes a document that opens a block of its own. Only the last line ends the outer one.
+        example = ("~~~text\n~~~markdown\n" + head
+                   + "| Pin the fixture clock | gotcha | not-promoted | work item | Evidence: verified |\n~~~\n\n")
+        path.write_text(text.replace(head + placeholder + "\n", example + real))
+        before = path.read_bytes()
+        reported = json.loads(self.call(
+            "workflow_task.py", "learn-status", path.stem, "--require-complete", "--json", expected=1).stdout)
+        self.assertEqual([row["candidate"] for row in reported["candidates"]], ["Budget the retries"])
+        self.assertFalse(archive.learning_check_complete(path.read_text()))
+        self.assertIn("pending decision", self.close(path, expected=1).stderr)
+        self.assertEqual(path.read_bytes(), before)
+        self.call("workflow_task.py", "learn-add", path.stem, "--candidate", "Record the clock source",
+                  "--shape", "fact", "--evidence", "third review")
+        self.assertIn(example + real + "| Record the clock source | fact | pending |  | Evidence: third review |\n",
+                      path.read_text())
+        # A code span that starts a line opens no block, so the table after it is still read.
+        path.write_text(text.replace(
+            head + placeholder + "\n",
+            head + "| Pin the fixture clock | gotcha | not-promoted | work item | Evidence: verified |\n\n"
+            "```git status``` printed a clean tree before the second run.\n\n" + real))
+        before = path.read_bytes()
+        self.assertIn("pending decision", self.close(path, expected=1).stderr)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_a_pending_row_that_already_holds_evidence_is_never_overwritten(self):
         path = self.make_work(close=False)
         text = path.read_text()

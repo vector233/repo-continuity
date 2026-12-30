@@ -78,7 +78,13 @@ EXPERIENCE_DECISIONS = {"pending", "promoted", "updated", "no-op", "not-promoted
 
 PLACEHOLDER_RE = re.compile(r"\{\{[A-Z_]+\}\}")
 WIKI_LINK_RE = re.compile(r"(?<!!)\[\[([^\]|#]+)")
-FENCED_CODE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*\1[^\n]*$|\Z)", re.DOTALL | re.MULTILINE)
+# Markdown's own rule. The info string of a backtick fence holds no backtick, so a code span that starts a
+# line opens nothing. A block ends at a line of the same character, at least as long, with nothing after it,
+# so a marker quoted inside the block does not end it. An unclosed block runs to the end of the text.
+FENCED_CODE_RE = re.compile(
+    r"^[ \t]*((`|~)\2{2,})(?!\2)(?:(?<=`)[^`\n]*|(?<=~)[^\n]*)\n.*?(?:^[ \t]*\1\2*[ \t]*$|\Z)",
+    re.DOTALL | re.MULTILINE,
+)
 INLINE_CODE_RE = re.compile(r"(`+)(?:.|\n)*?\1")
 FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
 TOP_LEVEL_FIELD_RE = re.compile(r"^([A-Za-z0-9_-]+):[ \t]*(.*)$")
