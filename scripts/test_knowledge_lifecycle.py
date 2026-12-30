@@ -545,10 +545,11 @@ class LifecycleTests(unittest.TestCase):
                      f"| Hotfixes | draft | {today} | 90 |\n")
         for pair in (wrong_row + local_row, local_row + wrong_row):
             index.write_text(original.replace(empty, pair.rstrip("\n")))
-            self.assertEqual([line for line in self.check()[1].splitlines() if line.startswith(("ERROR", "WARN"))], [
+            code, output = self.check()
+            self.assertEqual((code, [line for line in output.splitlines() if line.startswith(("ERROR", "WARN"))]), (1, [
                 "ERROR: project-skills/release-notes/SKILL.md: project Skill index row links another file: "
                 "../modules/billing/skills/reconcile/SKILL.md",
-                "ERROR: project-skills/INDEX.md: invalid project Skill status 'draft'"])
+                "ERROR: project-skills/INDEX.md: invalid project Skill status 'draft'"]))
         # A row that reaches a local Skill under another name is still checked as a row.
         index.write_text(original.replace(empty, local_row + local_row.replace("[release-notes]", "[notes]").replace(
             "Draft release notes", "Summarise a release").replace("| active |", "| draft |").rstrip("\n")))
@@ -713,8 +714,9 @@ class LifecycleTests(unittest.TestCase):
         for conflict in (f"Source: [[work/{finished.stem}]]", "Branch hint: `task/old`"):
             with self.subTest(conflict=conflict):
                 route.write_text(canonical + "\n" + conflict + "\n")
-                self.assertEqual([line for line in self.check(full=True)[1].splitlines()
-                                  if line.startswith(("ERROR", "WARN"))], [stale])
+                code, output = self.check(full=True)
+                self.assertEqual((code, [line for line in output.splitlines() if line.startswith(("ERROR", "WARN"))]),
+                                 (1, [stale]))
                 self.call("workflow_archive.py", "reindex")
                 self.assertEqual(route.read_text(), canonical)
                 self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
@@ -792,7 +794,11 @@ class LifecycleTests(unittest.TestCase):
         self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
         text = path.read_text()
         self.assertEqual((text.count("## Experience Candidates\n"), text.count("## Context Checkpoint\n")), (1, 1))
-        later = ("## Experience Candidates — 2026-09-06\n\n"
+        # Another section sits between the two tables, with rows that would pass for candidates if it were read.
+        later = ("## Release Steps\n\n"
+                 "| Step | Owner | State | Where | Note |\n|---|---|---|---|---|\n"
+                 "| Publish the package | owner | pending | registry | waits for the tag |\n\n"
+                 "## Experience Candidates — 2026-09-06\n\n"
                  "| Candidate | Reuse shape | Decision | Destination | Evidence |\n|---|---|---|---|---|\n"
                  "| Pin the fixture clock | gotcha | pending |  | Evidence: second review |\n\n")
         path.write_text(text.replace("## Experience Candidates\n", "## Experience Candidates — 2026-09-05\n").replace(
@@ -823,12 +829,14 @@ class LifecycleTests(unittest.TestCase):
         path = self.make_work(close=False)
         text = path.read_text()
         placeholder = next(line for line in text.splitlines() if line.endswith("| pending |  |  |"))
-        self.assertEqual(text.count(placeholder + "\n"), 1)
+        self.assertEqual((text.count(placeholder + "\n"), text.count("## Experience Candidates\n\n")), (1, 1))
 
         def quoted(row):
+            # The example is followed by a table of the review itself, which belongs to no candidate section.
             return ("\n## Review\n\nThe shape a reviewer expects:\n\n~~~markdown\n## Experience Candidates\n\n"
                     "| Candidate | Reuse shape | Decision | Destination | Evidence |\n|---|---|---|---|---|\n"
-                    + row + "\n~~~\n")
+                    + row + "\n~~~\n\n| Reviewer | Round | State | Where | Note |\n|---|---|---|---|---|\n"
+                    "| second reviewer | 2 | pending | review notes | waits for the fix |\n")
 
         # A decided row in an example does not complete a real table that is still empty.
         path.write_text(text.replace(placeholder + "\n", "")
@@ -839,9 +847,12 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn("missing its writable row", self.call(
             "workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson", expected=1).stderr)
         self.assertEqual(path.read_bytes(), before)
-        # A pending row in an example neither blocks the real table nor takes what a command writes.
+        # A pending row in an example neither blocks the real table nor takes what a command writes, and a
+        # heading quoted above the real table does not end its section.
         example = quoted("|  | fact | pending |  |  |")
-        path.write_text(text + example)
+        path.write_text(text.replace(
+            "## Experience Candidates\n\n",
+            "## Experience Candidates\n\n```text\n## how the rows were collected\n```\n\n") + example)
         self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
         self.assertFalse(doctor.has_pending_experience_decision(path.read_text()))
         self.call("workflow_task.py", "learn-add", path.stem, "--candidate", "Pin the fixture clock",
@@ -901,16 +912,18 @@ class LifecycleTests(unittest.TestCase):
         table = header + "\n|---|---|---|---|---|\n" + placeholder + "\n"
         self.assertEqual(text.count(table), 1)
         path.write_text(text.replace(
-            table, header + " Record |\n|---|---|---|---|---|---|\n" + placeholder + " first run \\| kept |\n"
-            "| Pin the fixture clock | gotcha | pending |  | Evidence: second review | second run |\n"))
+            table, header + " Record | Reviewer |\n|---|---|---|---|---|---|---|\n"
+            + placeholder + " first run \\| kept | first reviewer |\n"
+            "| Pin the fixture clock | gotcha | pending |  | Evidence: second review | second run | second reviewer |\n"))
         self.call("workflow_task.py", "learn-add", path.stem, "--candidate", "Record the clock source",
                   "--shape", "fact", "--evidence", "third review")
-        self.assertIn("| Record the clock source | fact | pending |  | Evidence: third review | first run \\| kept |\n",
-                      path.read_text())
+        self.assertIn("| Record the clock source | fact | pending |  | Evidence: third review "
+                      "| first run \\| kept | first reviewer |\n", path.read_text())
         self.call("workflow_task.py", "learn-decide", path.stem, "--candidate", "Pin the fixture clock",
                   "--decision", "not-promoted", "--reason", "Covered by the fixture note")
         self.assertIn("| Pin the fixture clock | gotcha | not-promoted | work item "
-                      "| Evidence: second review; Outcome: Covered by the fixture note | second run |\n", path.read_text())
+                      "| Evidence: second review; Outcome: Covered by the fixture note | second run | second reviewer |\n",
+                      path.read_text())
         self.assertEqual(self.check()[0], 0, self.check()[1])
 
     def test_separator_and_empty_rows_are_not_candidates_for_checks_or_commands(self):
