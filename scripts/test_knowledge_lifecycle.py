@@ -1006,20 +1006,25 @@ class LifecycleTests(unittest.TestCase):
         text = path.read_text()
         placeholder = next(line for line in text.splitlines() if line.endswith("| pending |  |  |"))
         self.assertEqual((text.count(placeholder + "\n"), text.count("## Context Checkpoint\n")), (1, 1))
-        started = "|  | runbook | pending | docs/rollback.md | Save the trace before rollback |"
-        later = ("## Experience Candidates — 2026-09-06\n\n"
-                 "| Candidate | Reuse shape | Decision | Destination | Evidence |\n|---|---|---|---|---|\n"
-                 + started + "\n\n")
-        path.write_text(text.replace(placeholder + "\n", "").replace(
-            "## Context Checkpoint\n", later + "## Context Checkpoint\n"))
-        before = path.read_bytes()
-        result = self.call("workflow_task.py", "learn-none", path.stem,
-                           "--reason", "No additional reusable lesson", expected=1)
-        self.assertIn("after candidates exist", result.stderr)
-        self.assertEqual(path.read_bytes(), before)
-        self.call("workflow_task.py", "learn-add", path.stem, "--candidate", "Budget the retries",
-                  "--shape", "fact", "--evidence", "reviewed")
-        self.assertIn(started + "\n| Budget the retries | fact | pending |  | Evidence: reviewed |\n", path.read_text())
+        # Either cell alone marks a row as started, and so do both.
+        for destination, evidence in (("docs/rollback.md", ""), ("", "Save the trace before rollback"),
+                                      ("docs/rollback.md", "Save the trace before rollback")):
+            with self.subTest(destination=destination, evidence=evidence):
+                started = f"|  | runbook | pending | {destination} | {evidence} |"
+                later = ("## Experience Candidates — 2026-09-06\n\n"
+                         "| Candidate | Reuse shape | Decision | Destination | Evidence |\n|---|---|---|---|---|\n"
+                         + started + "\n\n")
+                path.write_text(text.replace(placeholder + "\n", "").replace(
+                    "## Context Checkpoint\n", later + "## Context Checkpoint\n"))
+                before = path.read_bytes()
+                result = self.call("workflow_task.py", "learn-none", path.stem,
+                                   "--reason", "No additional reusable lesson", expected=1)
+                self.assertIn("after candidates exist", result.stderr)
+                self.assertEqual(path.read_bytes(), before)
+                self.call("workflow_task.py", "learn-add", path.stem, "--candidate", "Budget the retries",
+                          "--shape", "fact", "--evidence", "reviewed")
+                self.assertIn(started + "\n| Budget the retries | fact | pending |  | Evidence: reviewed |\n",
+                              path.read_text())
 
     def test_doctor_reports_closed_work_that_records_no_learning_check_outcome(self):
         path = self.make_work()
