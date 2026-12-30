@@ -656,6 +656,35 @@ class LifecycleTests(unittest.TestCase):
         path.write_text(complete)
         self.close(path)
 
+    def test_close_reads_gates_from_the_section_and_not_from_prose_that_names_it(self):
+        path = self.make_work(close=False, route="governed")
+        self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
+        text = path.read_text()
+        self.assertEqual(text.count("- Goal:\n"), 1)
+        self.assertIn("|  |  |  | pending |", doctor.section_body(text, "Governed Gates"))
+        path.write_text(text.replace(
+            "- Goal:\n", "- Goal: settle every row under ## Governed Gates before ## Closure is filled in\n"))
+        route = archive.route_path(self.root, path)
+        before = (path.read_bytes(), route.read_bytes())
+        self.assertIn("governed gates still contain a pending gate", self.close(path, expected=1).stderr)
+        self.assertEqual((path.read_bytes(), route.read_bytes()), before)
+        path.write_text(path.read_text().replace("|  |  |  | pending |", "| Review | owner | evidence | approved |"))
+        self.close(path)
+        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
+
+    def test_learning_check_is_read_under_a_heading_with_a_suffix(self):
+        path = self.make_work(close=False)
+        text = path.read_text()
+        self.assertEqual(text.count("## Experience Candidates\n"), 1)
+        path.write_text(text.replace("## Experience Candidates\n", "## Experience Candidates — 2026-09-05\n"))
+        self.assertEqual(self.check()[0], 0, self.check()[1])
+        self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
+        reported = json.loads(self.call(
+            "workflow_task.py", "learn-status", path.stem, "--require-complete", "--json").stdout)
+        self.assertEqual((reported["complete"], reported["pending"], len(reported["candidates"])), (True, 0, 1))
+        self.close(path)
+        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
+
 
 if __name__ == "__main__":
     unittest.main()

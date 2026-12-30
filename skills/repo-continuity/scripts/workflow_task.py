@@ -13,6 +13,8 @@ from pathlib import Path
 
 from workflow_archive import (ArchiveError, has_unchecked_acceptance, learning_check_complete,
                               safe_path, write_artifact)
+from workflow_doctor import (experience_candidate_rows, field_list, find_heading, has_pending_experience_decision,
+                             has_pending_governed_gate, heading_re, split_markdown_table_row)
 
 
 SAFE_SLUG_RE = re.compile(r"[^a-z0-9-]+")
@@ -155,8 +157,6 @@ def frontmatter_field(text: str, field: str) -> str | None:
 
 
 def section_span(text: str, section: str) -> tuple[int, int]:
-    from workflow_doctor import find_heading
-
     heading = find_heading(text, section)
     if heading is None:
         raise WorkflowTaskError(f"WORK file is missing ## {section}")
@@ -236,51 +236,17 @@ def validate_owned_paths(paths: list[str]) -> list[str]:
     return validated
 
 
-def split_markdown_table_row(line: str) -> list[str]:
-    stripped = line.strip()
-    if not stripped.startswith("|"):
-        return []
-    cells: list[str] = []
-    current: list[str] = []
-    escaped = False
-    for character in stripped[1:]:
-        if escaped and character == "|":
-            current.append(character)
-            escaped = False
-        elif escaped:
-            current.extend(("\\", character))
-            escaped = False
-        elif character == "\\":
-            escaped = True
-        elif character == "|":
-            cells.append("".join(current).strip())
-            current = []
-        else:
-            current.append(character)
-    if escaped:
-        current.append("\\")
-    if current or not stripped.endswith("|"):
-        cells.append("".join(current).strip())
-    return cells
-
-
-def section_body(text: str, heading: str) -> str:
-    marker = f"## {heading}"
-    if marker not in text:
-        return ""
-    return text.split(marker, 1)[1].split("\n## ", 1)[0]
-
-
 def markdown_cell(value: str) -> str:
     return single_line(value).replace("|", r"\|")
 
 
 def experience_rows(text: str) -> list[tuple[int, list[str]]]:
+    """Table rows with their line numbers, for the commands that write the table."""
     lines = text.splitlines()
-    try:
-        section_start = lines.index("## Experience Candidates")
-    except ValueError as exc:
-        raise WorkflowTaskError("WORK file is missing ## Experience Candidates") from exc
+    heading = heading_re("Experience Candidates")
+    section_start = next((index for index, line in enumerate(lines) if heading.match(line)), None)
+    if section_start is None:
+        raise WorkflowTaskError("WORK file is missing ## Experience Candidates")
     section_end = next(
         (index for index in range(section_start + 1, len(lines)) if lines[index].startswith("## ")),
         len(lines),
@@ -325,9 +291,16 @@ def replace_or_append_experience_row(text: str, row: str) -> str:
     return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
 
 
-def invalid_experience_decisions(rows: list[tuple[int, list[str]]]) -> list[str]:
+def learning_rows(text: str) -> list[list[str]]:
+    """The candidate rows as the doctor and archive read them, so every verdict rests on one parse."""
+    if find_heading(text, "Experience Candidates") is None:
+        raise WorkflowTaskError("WORK file is missing ## Experience Candidates")
+    return experience_candidate_rows(text)
+
+
+def invalid_experience_decisions(rows: list[list[str]]) -> list[str]:
     valid = {"pending", *EXPERIENCE_DECISIONS}
-    return [cells[2] for _, cells in rows if cells[2].strip().lower() not in valid]
+    return [cells[2] for cells in rows if cells[2].strip().lower() not in valid]
 
 
 def invalid_decision_message(invalid: list[str]) -> str:
@@ -350,24 +323,6 @@ def destination_paths(value: str) -> list[str]:
     if not raw_paths:
         raise WorkflowTaskError("a promoted, updated, or no-op candidate needs a destination")
     return validate_owned_paths(raw_paths)
-
-
-def has_pending_experience_decision(text: str) -> bool:
-    for line in section_body(text, "Experience Candidates").splitlines():
-        cells = split_markdown_table_row(line)
-        if len(cells) >= 5 and cells[0] not in {"Candidate", "---"}:
-            if cells[2].strip().lower() == "pending":
-                return True
-    return False
-
-
-def has_pending_governed_gate(text: str) -> bool:
-    for line in section_body(text, "Governed Gates").splitlines():
-        cells = split_markdown_table_row(line)
-        if len(cells) >= 4 and cells[0] not in {"Gate or decision", "---"}:
-            if cells[3].strip().lower() == "pending":
-                return True
-    return False
 
 
 def command_id(args: argparse.Namespace) -> int:
@@ -684,7 +639,7 @@ def command_learn_status(args: argparse.Namespace) -> int:
     root = repository_root(args.root)
     path = require_work(root, args.work_id)
     text = path.read_text(encoding="utf-8")
-    rows = experience_rows(text)
+    rows = learning_rows(text)
     candidates = [
         {
             "candidate": cells[0] or "<learning-check-required>",
@@ -693,7 +648,7 @@ def command_learn_status(args: argparse.Namespace) -> int:
             "destination": cells[3],
             "evidence_and_outcome": cells[4],
         }
-        for _, cells in rows
+        for cells in rows
     ]
     pending = [item for item in candidates if item["decision"].lower() == "pending"]
     invalid = invalid_experience_decisions(rows)
@@ -737,11 +692,9 @@ def command_close(args: argparse.Namespace) -> int:
     root = repository_root(args.root)
     path = require_work(root, args.work_id)
     text = path.read_text(encoding="utf-8")
-    from workflow_doctor import field_list, find_heading
-
     if has_pending_experience_decision(text):
         raise WorkflowTaskError("experience candidates still contain a pending decision")
-    invalid = invalid_experience_decisions(experience_rows(text))
+    invalid = invalid_experience_decisions(learning_rows(text))
     if invalid:
         raise WorkflowTaskError(invalid_decision_message(invalid))
     if frontmatter_field(text, "route") == "governed" and has_pending_governed_gate(text):
