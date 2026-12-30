@@ -676,14 +676,20 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual((path.read_bytes(), route.read_text()), (before, annotated))
 
     def test_reindex_rebuilds_a_route_with_conflicting_routing_lines(self):
-        path = self.make_work(close=False)
+        finished = self.make_work("finished")
+        path = self.make_work("current", close=False)
         route = archive.route_path(self.root, path)
         canonical = route.read_text()
-        route.write_text(canonical + "\nSource: [[work/WORK-20260101000000-gone]]\n\nBranch hint: `task/old`\n")
-        self.assertEqual(self.check(full=True)[0], 1)
-        self.call("workflow_archive.py", "reindex")
-        self.assertEqual(route.read_text(), canonical)
-        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
+        stale = f"ERROR: {path.relative_to(self.root)}: stale work routing hint; update the route with its source"
+        # One conflicting line at a time, and a Source that resolves, so nothing else can explain the finding.
+        for conflict in (f"Source: [[work/{finished.stem}]]", "Branch hint: `task/old`"):
+            with self.subTest(conflict=conflict):
+                route.write_text(canonical + "\n" + conflict + "\n")
+                self.assertEqual([line for line in self.check(full=True)[1].splitlines()
+                                  if line.startswith(("ERROR", "WARN"))], [stale])
+                self.call("workflow_archive.py", "reindex")
+                self.assertEqual(route.read_text(), canonical)
+                self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
 
     def test_close_refuses_work_whose_dependency_is_not_done(self):
         prerequisite = self.make_work("prerequisite", close=False)
