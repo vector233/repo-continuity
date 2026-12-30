@@ -503,6 +503,13 @@ def require_work(root: Path, work_id: str) -> Path:
     return path
 
 
+def on_declared_branch(root: Path, text: str) -> bool:
+    """Whether this checkout is the one the WORK declares. Only then does its state describe the task."""
+    declared = frontmatter_field(text, "branch")
+    result = run_git(root, "branch", "--show-current")
+    return bool(declared) and result.returncode == 0 and result.stdout.strip() == declared
+
+
 def worktree_summary(root: Path) -> str:
     result = run_git(root, "status", "--short")
     if result.returncode != 0:
@@ -524,10 +531,12 @@ def command_checkpoint(args: argparse.Namespace) -> int:
         "Last completed step": args.completed_step,
         "Commit": args.commit,
         "Validation": args.validation,
-        "Worktree status": args.worktree_status or worktree_summary(root),
     }
-    # An omitted --risks must not turn a recorded risk into "none known".
-    if args.risks or not section_bullet(text, "Context Checkpoint", "Risks or unresolved decisions"):
+    # Another checkout's state says nothing about this task, so the recorded value stays unless one is given.
+    if args.worktree_status or on_declared_branch(root, text):
+        checkpoint_values["Worktree status"] = args.worktree_status or worktree_summary(root)
+    # An omitted --risks keeps a recorded risk, and a record without the label is not declared free of risk.
+    if args.risks or section_bullet(text, "Context Checkpoint", "Risks or unresolved decisions") == "":
         checkpoint_values["Risks or unresolved decisions"] = args.risks or "none known"
     for label, value in checkpoint_values.items():
         text = set_section_bullet(text, "Context Checkpoint", label, value, add_missing=True, continued=True)
@@ -822,7 +831,10 @@ def parse_args() -> argparse.Namespace:
     checkpoint_parser.add_argument("--validation", required=True)
     checkpoint_parser.add_argument("--next-action", required=True)
     checkpoint_parser.add_argument("--commit", default="this checkpoint commit")
-    checkpoint_parser.add_argument("--worktree-status")
+    checkpoint_parser.add_argument(
+        "--worktree-status",
+        help="defaults to this checkout's state on the branch the WORK declares; elsewhere the recorded value is kept",
+    )
     checkpoint_parser.add_argument(
         "--risks",
         help="risks or unresolved decisions; when omitted, the recorded value is kept",

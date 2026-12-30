@@ -568,6 +568,30 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn("missing ## Context Checkpoint", result.stderr)
         self.assertEqual(path.read_bytes(), before)
 
+    def test_checkpoint_keeps_what_this_checkout_cannot_observe(self):
+        path = self.make_work(close=False)
+        kept = "- Worktree status: keep the ignored fixtures in the other worktree until they move back\n"
+        open_point = "- Decide with the owner whether the specification changes.\n"
+        text = path.read_text()
+        self.assertEqual((text.count("- Worktree status:\n"), text.count("- Risks or unresolved decisions:\n")), (1, 1))
+        path.write_text(text.replace("- Worktree status:\n", kept).replace("- Risks or unresolved decisions:\n", open_point))
+        self.git("switch", "-c", "task/elsewhere")
+        self.checkpoint(path)
+        section = doctor.section_body(path.read_text(), "Context Checkpoint")
+        self.assertIn("- Last completed step: slice one\n", section)
+        self.assertIn(kept, section)
+        self.assertIn(open_point, section)
+        self.assertNotIn("Risks or unresolved decisions", section)
+        self.checkpoint(path, "--worktree-status", "fixtures moved back")
+        self.assertIn("- Worktree status: fixtures moved back\n", path.read_text())
+        archive.write_artifact(self.root, path, task.set_frontmatter_field(path.read_text(), "branch", ""))
+        self.checkpoint(path)
+        self.assertIn("- Worktree status: fixtures moved back\n", path.read_text())
+        archive.write_artifact(self.root, path, task.set_frontmatter_field(path.read_text(), "branch", "task/elsewhere"))
+        self.checkpoint(path)
+        self.assertNotIn("fixtures moved back", path.read_text())
+        self.assertEqual(path.read_text().count("- Worktree status: "), 1)
+
     def test_helpers_keep_a_valid_route_and_never_drop_its_notes(self):
         path = self.make_work(close=False)
         route = archive.route_path(self.root, path)
