@@ -529,6 +529,14 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn("invalid project Skill status 'draft'", rows("draft", today)[1])
         self.assertIn("WARN: modules/billing/skills/reconcile/SKILL.md: project Skill requires verification before use",
                       rows("needs-verification", today)[1])
+        # A row named after a local Skill must lead to that Skill, not to another file that happens to exist.
+        index.write_text(original.replace(empty, local_row.replace(
+            "(release-notes/SKILL.md)", "(../modules/billing/skills/reconcile/SKILL.md)")))
+        code, output = self.check()
+        self.assertEqual(code, 1)
+        self.assertEqual([line for line in output.splitlines() if line.startswith(("ERROR", "WARN"))], [
+            "ERROR: project-skills/release-notes/SKILL.md: project Skill index row links another file: "
+            "../modules/billing/skills/reconcile/SKILL.md"])
         linked.unlink()
         code, output = rows("active", today)
         self.assertEqual(code, 1)

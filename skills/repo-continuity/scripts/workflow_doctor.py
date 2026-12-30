@@ -804,6 +804,10 @@ def check_project_skills(root: Path, findings: list[Finding]) -> None:
     triggers: dict[str, str] = {}
     today = date.today()
 
+    def linked_file(row: dict[str, str]) -> Path | None:
+        target = row["target"]
+        return Path(os.path.normpath(skills_root / target)) if target and "://" not in target else None
+
     def check_row(row: dict[str, str], rel_path: Path) -> None:
         status = row["status"]
         if status not in SKILL_STATES:
@@ -851,19 +855,22 @@ def check_project_skills(root: Path, findings: list[Finding]) -> None:
         if row is None:
             add(findings, "ERROR", "project Skill is not routed from INDEX.md", rel_path)
         else:
+            linked = linked_file(row)
+            if linked is not None and linked.is_file() and linked.resolve() != skill_file.resolve():
+                add(findings, "ERROR", f"project Skill index row links another file: {row['target']}", rel_path)
             check_row(row, rel_path)
         if (directory / "README.md").exists():
             add(findings, "WARN", "project Skill should not include an auxiliary README.md", relative(root, directory / "README.md"))
     # A row may link a Skill kept beside the code it serves. Its own format is that location's concern.
     local_skills = {directory.resolve() for directory in skill_dirs}
+    local_names = {directory.name for directory in skill_dirs}
     for row in rows:
-        target = row["target"]
-        if not target or "://" in target:
+        skill_file = linked_file(row)
+        if skill_file is None:
             continue
-        skill_file = Path(os.path.normpath(skills_root / target))
         if not skill_file.is_file():
-            add(findings, "ERROR", f"project Skill index links a missing file: {target}", relative(root, index_path))
-        elif skill_file.resolve().parent not in local_skills:
+            add(findings, "ERROR", f"project Skill index links a missing file: {row['target']}", relative(root, index_path))
+        elif skill_file.resolve().parent not in local_skills and row["name"] not in local_names:
             check_row(row, relative(root, skill_file))
 
 
