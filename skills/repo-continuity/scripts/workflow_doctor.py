@@ -80,9 +80,10 @@ PLACEHOLDER_RE = re.compile(r"\{\{[A-Z_]+\}\}")
 WIKI_LINK_RE = re.compile(r"(?<!!)\[\[([^\]|#]+)")
 # Markdown's own rule. The info string of a backtick fence holds no backtick, so a code span that starts a
 # line opens nothing. A block ends at a line of the same character, at least as long, with nothing after it,
-# so a marker quoted inside the block does not end it. An unclosed block runs to the end of the text.
+# so a marker quoted inside the block does not end it. An unclosed block runs to the end of the text,
+# and only a block that has its closing line matches the group named closed.
 FENCED_CODE_RE = re.compile(
-    r"^[ \t]*((`|~)\2{2,})(?!\2)(?:(?<=`)[^`\n]*|(?<=~)[^\n]*)\n.*?(?:^[ \t]*\1\2*[ \t]*$|\Z)",
+    r"^[ \t]*((`|~)\2{2,})(?!\2)(?:(?<=`)[^`\n]*|(?<=~)[^\n]*)\n.*?(?:^(?P<closed>[ \t]*\1\2*[ \t]*)$|\Z)",
     re.DOTALL | re.MULTILINE,
 )
 INLINE_CODE_RE = re.compile(r"(`+)(?:.|\n)*?\1")

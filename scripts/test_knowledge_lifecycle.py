@@ -983,14 +983,19 @@ class LifecycleTests(unittest.TestCase):
         labels = "- Last completed step:\n- Commit:\n- Validation:\n"
         self.assertEqual(text.count(labels), 1)
         quoted = "```markdown\n- Commit: abc1234, as the handoff note showed it\n- Validation: quoted run\n```\n"
-        # The quote comes first. The record's own Validation carries its evidence as an indented block.
+        # The quote comes first. The record's own Validation carries its evidence as an indented block, and
+        # the block goes with the value it belonged to as a whole, the part after its blank line too.
         path.write_text(text.replace(labels, quoted + "\n- Last completed step:\n- Commit:\n"
-                                     "- Validation: earlier run\n  ```text\n  stale output\n  ```\n"))
-        self.checkpoint(path, "--commit", "abcdef3")
+                                     "- Validation: earlier run\n  ```text\n  stale output\n\n  stale summary\n  ```\n"))
+        for commit in ("abcdef2", "abcdef3"):
+            self.checkpoint(path, "--commit", commit)
         written = path.read_text()
         self.assertIn(quoted + "\n- Last completed step: slice one\n- Commit: abcdef3\n"
                       "- Validation: tests pass in C:\\new\\1\n- Worktree status:", written)
-        self.assertNotIn("stale output", written)
+        self.assertNotIn("stale", written)
+        self.assertEqual([written.count(f"\n- {label}:") for label in ("Worktree status", "Risks or unresolved decisions",
+                                                                       "Next allowed action")], [1, 1, 1])
+        self.assertEqual(written[written.index("## Closure"):], text[text.index("## Closure"):])
         # A label the record lacks is added after its own last bullet and the block indented under it, blank
         # line included, and not inside a quote that ends the section.
         own = "- Last completed step:\n- Validation:\n- Worktree status:\n- Risks or unresolved decisions:\n- Next allowed action:\n"
@@ -1026,6 +1031,15 @@ class LifecycleTests(unittest.TestCase):
         path.write_text(text.replace("- Validation:\n", "").replace(last, last + "```text\nraw output\n"))
         self.checkpoint(path)
         self.assertIn(last.rstrip("\n") + " start slice two\n- Validation: tests pass in C:\\new\\1\n```text\n", path.read_text())
+        # Left open under a label whose whole value is replaced, the block's lines go with the old value as
+        # far as they are indented, and nothing below them is taken along.
+        path.write_text(text.replace("- Validation:\n", "- Validation: see\n  ```text\n  raw output\n"))
+        self.checkpoint(path)
+        written = path.read_text()
+        self.assertIn("- Validation: tests pass in C:\\new\\1\n- Worktree status:", written)
+        self.assertNotIn("raw output", written)
+        self.assertEqual(written[written.index("- Next allowed action:"):],
+                         text[text.index("- Next allowed action:"):].replace(last, last.rstrip("\n") + " start slice two\n"))
         # Closing the block is all the record needs.
         path.write_bytes(before)
         path.write_text(path.read_text().replace(opened, opened + "  ```\n"))

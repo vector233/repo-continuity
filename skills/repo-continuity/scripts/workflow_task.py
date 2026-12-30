@@ -168,37 +168,46 @@ def section_span(text: str, section: str) -> tuple[int, int]:
     return bounds
 
 
-def bullet_re(label: str, *, continued: bool) -> re.Pattern[str]:
-    """One top-level bullet, together with the indented lines that continue it when the whole value is meant."""
-    continuation = r"(?:\n[ \t]+\S.*)*" if continued else ""
-    return re.compile(rf"^- {re.escape(label)}:(?P<value>.*{continuation})$", re.MULTILINE)
+def bullet_end(body: str, first: int) -> int:
+    """The last line of the bullet that starts on line `first`: the lines indented under it belong to it.
+
+    A fenced block among them belongs to it whole, blank lines included. A block that never closes has no end
+    to keep whole, so only its indented lines count and the rest of the section stays out of the bullet.
+    """
+    lines = body.split("\n")
+    blocks = {body.count("\n", 0, match.start()): body.count("\n", 0, match.end())
+              for match in FENCED_CODE_RE.finditer(body) if match["closed"] is not None}
+    last = first
+    while last + 1 < len(lines) and lines[last + 1].strip() and lines[last + 1][0] in " \t":
+        last = blocks.get(last + 1, last + 1)
+    return last
 
 
-def find_bullet(body: str, label: str, *, continued: bool) -> re.Match[str] | None:
-    """The label's bullet in a section body. One quoted in a fenced block is an example and is passed over."""
-    shown = mask_fenced(body)
-    return next((match for match in bullet_re(label, continued=continued).finditer(body)
-                 if shown.startswith("- ", match.start())), None)
+def find_bullet(body: str, label: str, *, continued: bool) -> tuple[int, int] | None:
+    """The first and last line of the label's bullet in a section body, with the lines under it when the whole
+    value is meant. A bullet quoted in a fenced block is an example and is passed over."""
+    first = next((index for index, line in enumerate(mask_fenced(body).split("\n"))
+                  if line.startswith(f"- {label}:")), None)
+    if first is None:
+        return None
+    return first, bullet_end(body, first) if continued else first
 
 
 def section_bullet(text: str, section: str, label: str) -> str | None:
     start, end = section_span(text, section)
-    match = find_bullet(text[start:end], label, continued=True)
-    return match.group("value").strip() if match else None
+    body = text[start:end]
+    found = find_bullet(body, label, continued=True)
+    if found is None:
+        return None
+    return "\n".join(body.split("\n")[found[0] : found[1] + 1])[len(f"- {label}:") :].strip()
 
 
 def append_bullet(body: str, bullet: str) -> str:
     """Add a bullet after the section's last one, or after its prose when it has none."""
     lines = body.split("\n")
     bullets = [index for index, line in enumerate(mask_fenced(body).split("\n")) if line.startswith("- ")]
-    # A fenced block indented under the last bullet belongs to it whole, blank lines included.
-    blocks = {body.count("\n", 0, match.start()): body.count("\n", 0, match.start() + len(match.group().rstrip("\n")))
-              for match in FENCED_CODE_RE.finditer(body)}
     if bullets:
-        last = bullets[-1]
-        while last + 1 < len(lines) and lines[last + 1].strip() and lines[last + 1][0].isspace():
-            last = blocks.get(last + 1, last + 1)
-        lines.insert(last + 1, bullet)
+        lines.insert(bullet_end(body, bullets[-1]) + 1, bullet)
     else:
         last = max((index for index, line in enumerate(lines) if line.strip()), default=0)
         lines[last + 1 : last + 1] = ["", bullet]
@@ -211,9 +220,11 @@ def set_section_bullet(text: str, section: str, label: str, value: str, *,
     start, end = section_span(text, section)
     body = text[start:end]
     replacement = f"- {label}: {single_line(value)}"
-    match = find_bullet(body, label, continued=continued)
-    if match:
-        body = body[: match.start()] + replacement + body[match.end() :]
+    found = find_bullet(body, label, continued=continued)
+    if found:
+        lines = body.split("\n")
+        lines[found[0] : found[1] + 1] = [replacement]
+        body = "\n".join(lines)
     elif add_missing:
         body = append_bullet(body, replacement)
         if find_bullet(body, label, continued=continued) is None:
