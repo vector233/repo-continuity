@@ -16,7 +16,8 @@ from pathlib import Path
 WORK_ROOT = Path("zettelkasten/work")
 ACTIVE_ROOT = WORK_ROOT / "active"
 ARCHIVE_ROOT = Path("zettelkasten/archive")
-ARTIFACT_ID = re.compile(r"^(?:WORK|INITIATIVE)-[0-9]{14}-[a-z0-9][a-z0-9-]*$")
+ARTIFACT_ID_PATTERN = r"(?:WORK|INITIATIVE)-[0-9]{14}-[a-z0-9][a-z0-9-]*"
+ARTIFACT_ID = re.compile(rf"^{ARTIFACT_ID_PATTERN}$")
 OPEN_STATES = {"backlog", "active", "blocked", "review"}
 TERMINAL_STATES = {"done", "cancelled"}
 RETIRED_STATES = {"superseded", "deprecated", "retired"}
@@ -24,8 +25,10 @@ ARCHIVED_FIELDS = ("work_id", "initiative_id", "external_parent", "status", "rou
 RESTORE_REPLACES = ("Restore replaces the whole file with the snapshot: if only {changed} changed, set it back and "
                     "restore first; if the file now holds content to keep, remove its archive fields and link "
                     "the snapshot as history")
+# A Source line is routing only when it is the bare link; an alias or anything after it is a note.
 ROUTE_LINE_RE = re.compile(
-    r"# \S+|Branch hint: `[^`]*`|Source: \[\[work/[^\]]+\]\]|Routing only; read the source for authoritative state\."
+    rf"# \S+|Branch hint: `[^`]*`|Source: \[\[work/{ARTIFACT_ID_PATTERN}\]\]"
+    r"|Routing only; read the source for authoritative state\."
 )
 ROUTE_README = "# Open Work Routes\n\nRouting status: ready\n\nEach `*.ref.md` points to one open WORK or Initiative. Status and task state remain in the stable source. See [[knowledge-lifecycle]].\n"
 

@@ -653,6 +653,28 @@ class LifecycleTests(unittest.TestCase):
         self.archive(path)
         self.assertFalse(route.exists())
 
+    def test_a_source_line_that_carries_an_alias_is_a_note_and_is_not_dropped(self):
+        path = self.make_work(close=False)
+        route = archive.route_path(self.root, path)
+        canonical = route.read_text()
+        bare = f"Source: [[work/{path.stem}]]"
+        self.assertEqual(canonical.count(bare), 1)
+        annotated_routes = (
+            canonical + "\nSource: [[work/WORK-20260101000000-old|keep the original fixtures until rollback]]\n",
+            canonical.replace(bare, bare.replace("]]", "|waiting for the owner to confirm the window]]")),
+        )
+        before = path.read_bytes()
+        for annotated in annotated_routes:
+            with self.subTest(route=annotated):
+                route.write_text(annotated)
+                for arguments in (("reindex", "--dry-run"), ("reindex",)):
+                    self.assertIn("holds notes beyond routing",
+                                  self.call("workflow_archive.py", *arguments, expected=1).stderr)
+                result = self.call("workflow_task.py", "checkpoint", path.stem, "--completed-step", "slice one",
+                                   "--validation", "unit tests pass", "--next-action", "start slice two", expected=1)
+                self.assertIn("holds notes beyond routing", result.stderr)
+                self.assertEqual((path.read_bytes(), route.read_text()), (before, annotated))
+
     def test_reindex_rebuilds_a_route_with_conflicting_routing_lines(self):
         path = self.make_work(close=False)
         route = archive.route_path(self.root, path)
