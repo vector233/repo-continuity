@@ -485,6 +485,43 @@ class LifecycleTests(unittest.TestCase):
             "--owned-path", "src/ready", "--depends-on", finished.stem, "--json").stdout)
         self.assertEqual(created["status"], "active")
 
+    def test_close_refuses_work_whose_dependency_is_not_done(self):
+        prerequisite = self.make_work("prerequisite", close=False)
+        self.git("switch", "-c", "task/dependent")
+        dependent = self.root / archive.WORK_ROOT / "WORK-20260905130000-dependent.md"
+        self.call("workflow_task.py", "new", "dependent", "--id", dependent.stem,
+                  "--owned-path", "src/dependent", "--depends-on", prerequisite.stem)
+        dependent.write_text(dependent.read_text().replace("- [ ] Criterion", "- [x] Criterion"))
+        self.call("workflow_task.py", "learn-none", dependent.stem, "--reason", "No additional reusable lesson")
+        before = dependent.read_bytes()
+        self.assertIn(f"dependencies are not done: {prerequisite.stem}", self.close(dependent, expected=1).stderr)
+        self.assertEqual(dependent.read_bytes(), before)
+        self.assertTrue(archive.route_path(self.root, dependent).is_file())
+        self.call("workflow_task.py", "learn-none", prerequisite.stem, "--reason", "No additional reusable lesson")
+        self.close(prerequisite)
+        self.close(dependent)
+        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
+
+    def test_close_and_learn_status_need_a_recorded_learning_check_and_acceptance(self):
+        path = self.make_work(close=False)
+        original = path.read_text()
+        template_row = next(line for line in original.splitlines() if line.endswith("| pending |  |  |"))
+        path.write_text(original.replace(template_row + "\n", ""))
+        result = self.call("workflow_task.py", "learn-status", path.stem, "--require-complete", expected=1)
+        self.assertIn("the Learning Check is incomplete", result.stdout)
+        self.assertIn("the Learning Check is incomplete", self.close(path, expected=1).stderr)
+        self.assertTrue(archive.route_path(self.root, path).is_file())
+        path.write_text(original)
+        self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
+        self.call("workflow_task.py", "learn-status", path.stem, "--require-complete")
+        complete = path.read_text()
+        path.write_text(complete.replace("## Goal And Acceptance", "## Goal"))
+        before = path.read_bytes()
+        self.assertIn("missing ## Goal And Acceptance", self.close(path, expected=1).stderr)
+        self.assertEqual(path.read_bytes(), before)
+        path.write_text(complete)
+        self.close(path)
+
 
 if __name__ == "__main__":
     unittest.main()

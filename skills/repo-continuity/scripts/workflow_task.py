@@ -11,7 +11,8 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-from workflow_archive import ArchiveError, has_unchecked_acceptance, safe_path, write_artifact
+from workflow_archive import (ArchiveError, has_unchecked_acceptance, learning_check_complete,
+                              safe_path, write_artifact)
 
 
 SAFE_SLUG_RE = re.compile(r"[^a-z0-9-]+")
@@ -29,6 +30,10 @@ EXPERIENCE_SHAPES = (
     "workflow-feedback",
 )
 EXPERIENCE_DECISIONS = ("promoted", "updated", "no-op", "not-promoted")
+LEARNING_CHECK_INCOMPLETE = (
+    "the Learning Check is incomplete: record each candidate, or that no reusable lesson exists, "
+    "with its decision, evidence, and its destination when knowledge changed"
+)
 
 
 class WorkflowTaskError(RuntimeError):
@@ -292,6 +297,16 @@ def invalid_decision_message(invalid: list[str]) -> str:
             + "; use " + ", ".join(EXPERIENCE_DECISIONS))
 
 
+def unfinished_dependencies(root: Path, dependencies: tuple[str, ...] | list[str]) -> list[str]:
+    """Prerequisites that are not done; a dependent WORK neither starts nor closes before them."""
+    unfinished = []
+    for dependency in dependencies:
+        path = work_path(root, dependency)
+        if not path.is_file() or frontmatter_field(path.read_text(encoding="utf-8"), "status") != "done":
+            unfinished.append(dependency)
+    return unfinished
+
+
 def destination_paths(value: str) -> list[str]:
     raw_paths = [item.strip() for item in value.split(";") if item.strip()]
     if not raw_paths:
@@ -398,12 +413,7 @@ def command_new(args: argparse.Namespace) -> int:
             raise WorkflowTaskError(f"WORK dependency does not exist: {dependency_id}")
         if dependency_id not in dependencies:
             dependencies.append(dependency_id)
-    # A dependent WORK stays in the backlog until every prerequisite is done.
-    waiting = any(
-        frontmatter_field(work_path(root, dependency).read_text(encoding="utf-8"), "status") != "done"
-        for dependency in dependencies
-    )
-    status = "backlog" if waiting else "active"
+    status = "backlog" if unfinished_dependencies(root, dependencies) else "active"
     text = template.read_text(encoding="utf-8")
     replacements = {
         "title: Work Item Title": f"title: {json.dumps(title, ensure_ascii=True)}",
@@ -621,7 +631,8 @@ def command_learn_decide(args: argparse.Namespace) -> int:
 def command_learn_status(args: argparse.Namespace) -> int:
     root = repository_root(args.root)
     path = require_work(root, args.work_id)
-    rows = experience_rows(path.read_text(encoding="utf-8"))
+    text = path.read_text(encoding="utf-8")
+    rows = experience_rows(text)
     candidates = [
         {
             "candidate": cells[0] or "<learning-check-required>",
@@ -634,7 +645,7 @@ def command_learn_status(args: argparse.Namespace) -> int:
     ]
     pending = [item for item in candidates if item["decision"].lower() == "pending"]
     invalid = invalid_experience_decisions(rows)
-    complete = not pending and not invalid
+    complete = learning_check_complete(text)
     payload = {
         "work_id": args.work_id,
         "path": str(path.relative_to(root)),
@@ -651,6 +662,8 @@ def command_learn_status(args: argparse.Namespace) -> int:
         print(f"pending: {len(pending)}")
         if invalid:
             print(invalid_decision_message(invalid))
+        elif not complete and not pending:
+            print(LEARNING_CHECK_INCOMPLETE)
         for item in candidates:
             print(
                 f"candidate: {item['candidate']} | shape={item['shape']} | "
@@ -672,16 +685,24 @@ def command_close(args: argparse.Namespace) -> int:
     root = repository_root(args.root)
     path = require_work(root, args.work_id)
     text = path.read_text(encoding="utf-8")
+    from workflow_doctor import field_list, find_heading
+
     if has_pending_experience_decision(text):
         raise WorkflowTaskError("experience candidates still contain a pending decision")
-    if "## Experience Candidates" in text.splitlines():
-        invalid = invalid_experience_decisions(experience_rows(text))
-        if invalid:
-            raise WorkflowTaskError(invalid_decision_message(invalid))
+    invalid = invalid_experience_decisions(experience_rows(text))
+    if invalid:
+        raise WorkflowTaskError(invalid_decision_message(invalid))
     if frontmatter_field(text, "route") == "governed" and has_pending_governed_gate(text):
         raise WorkflowTaskError("governed gates still contain a pending gate")
+    if not learning_check_complete(text):
+        raise WorkflowTaskError(LEARNING_CHECK_INCOMPLETE)
+    if find_heading(text, "Goal And Acceptance") is None:
+        raise WorkflowTaskError("WORK file is missing ## Goal And Acceptance")
     if has_unchecked_acceptance(text):
         raise WorkflowTaskError("acceptance criteria are still unchecked; resolve each one before closing")
+    waiting = unfinished_dependencies(root, field_list(text, "depends_on"))
+    if waiting:
+        raise WorkflowTaskError("dependencies are not done: " + ", ".join(waiting))
     text = set_frontmatter_field(text, "status", "done")
     text = set_frontmatter_field(text, "next_action", "none")
     text = set_frontmatter_field(text, "last_verified_at", date.today().isoformat())
@@ -817,7 +838,11 @@ def parse_args() -> argparse.Namespace:
     learn_status_parser.add_argument("--json", action="store_true")
     learn_status_parser.set_defaults(handler=command_learn_status)
 
-    close_parser = subparsers.add_parser("close", help="close a WORK after explicit gates")
+    close_parser = subparsers.add_parser(
+        "close",
+        help="close a WORK once its criteria are checked, its Learning Check is recorded, "
+        "its gates are closed and its dependencies are done",
+    )
     close_parser.add_argument("work_id")
     close_parser.add_argument("--acceptance-complete", action="store_true")
     close_parser.add_argument("--gates-closed", action="store_true")

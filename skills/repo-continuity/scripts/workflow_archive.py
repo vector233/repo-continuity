@@ -236,10 +236,22 @@ def has_unchecked_acceptance(text: str, heading: str = "Goal And Acceptance") ->
     return bool(re.search(r"^- \[ \]", section_body(text, heading), re.MULTILINE))
 
 
+def learning_check_complete(text: str) -> bool:
+    """Every candidate has a final decision, its evidence, and a destination when knowledge changed."""
+    from workflow_doctor import EXPERIENCE_DECISIONS, experience_candidate_rows
+
+    rows = experience_candidate_rows(text)
+    return bool(rows) and not any(
+        cells[2].strip().lower() not in EXPERIENCE_DECISIONS - {"pending"}
+        or not cells[0].strip() or not cells[4].strip()
+        or (cells[2].strip().lower() in {"promoted", "updated", "no-op"} and not cells[3].strip())
+        for cells in rows
+    )
+
+
 def validate_terminal_evidence(source: Path, text: str) -> None:
     """Validate the record being compacted without reading unrelated historical work."""
-    from workflow_doctor import (EXPERIENCE_DECISIONS, WORK_REQUIRED_SECTIONS,
-                                 INITIATIVE_REQUIRED_SECTIONS, experience_candidate_rows,
+    from workflow_doctor import (WORK_REQUIRED_SECTIONS, INITIATIVE_REQUIRED_SECTIONS,
                                  field_value, find_heading, has_pending_governed_gate,
                                  has_pending_initiative_gate, PROMOTION_COMPLETE_RE,
                                  section_body)
@@ -255,13 +267,7 @@ def validate_terminal_evidence(source: Path, text: str) -> None:
     if kind == "work_id":
         if field_value(text, "route") not in {"tracked", "governed"}:
             raise ArchiveError("WORK route must be tracked or governed")
-        rows = experience_candidate_rows(text)
-        if not PROMOTION_COMPLETE_RE.search(text) or not rows or any(
-            cells[2].strip().lower() not in EXPERIENCE_DECISIONS - {"pending"}
-            or not cells[0].strip() or not cells[4].strip()
-            or (cells[2].strip().lower() in {"promoted", "updated", "no-op"} and not cells[3].strip())
-            for cells in rows
-        ):
+        if not PROMOTION_COMPLETE_RE.search(text) or not learning_check_complete(text):
             raise ArchiveError("finish the Learning Check and decide every candidate before archival")
         if field_value(text, "route") == "governed" and has_pending_governed_gate(text):
             raise ArchiveError("resolve or explicitly waive pending governed gates before archival")
