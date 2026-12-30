@@ -110,6 +110,41 @@ def check_absent_heading_returns_empty(module) -> None:
         raise CheckFailure("an absent heading must yield an empty body")
 
 
+def check_quoted_heading_is_not_the_section(module) -> None:
+    # A heading quoted in a fenced block is an example. It neither satisfies a requirement nor starts or
+    # ends a section, and what a block quotes inside a section is not that section's content.
+    if present(module, "# Title\n\n```markdown\n## Validation\n\n- quoted\n```\n", "## Validation"):
+        raise CheckFailure("a heading quoted in a fenced block must not satisfy a required heading")
+    text = (
+        "# Title\n\n"
+        "```markdown\n## Validation\n\n- quoted first\n```\n\n"
+        "## Validation\n\n- real\n\n"
+        "~~~\n## Closure\n- quoted inside\n~~~\n\n"
+        "- still real\n\n"
+        "## Closure\n\n- next section\n"
+    )
+    body = module.section_body(text, "Validation")
+    if "- real" not in body or "- still real" not in body:
+        raise CheckFailure("section_body must read the record's own section, past a heading quoted inside it")
+    if "quoted" in body or "next section" in body:
+        raise CheckFailure("section_body must leave out quoted content and the next section")
+    start, end = module.section_bounds(text, "Validation")
+    if not text[start:end].startswith("\n\n- real") or not text[end:].startswith("## Closure\n\n- next section"):
+        raise CheckFailure("section_bounds must hold in the original text")
+
+
+def check_quoted_only_heading_is_reported_with_its_cause(module) -> None:
+    findings: list = []
+    module.report_heading(findings, "# Title\n\n```markdown\n## Validation\n```\n", "## Validation", "work item", Path("WORK.md"))
+    messages = [finding.message for finding in findings]
+    if messages != ["work item is missing ## Validation: it appears only inside a fenced code block"]:
+        raise CheckFailure(f"a heading that is only quoted must be reported as missing with its cause, got {messages}")
+    findings = []
+    module.report_heading(findings, "# Title\n\nnothing here\n", "## Validation", "work item", Path("WORK.md"))
+    if [finding.message for finding in findings] != ["work item is missing ## Validation"]:
+        raise CheckFailure("an absent heading keeps its plain message")
+
+
 def main() -> int:
     try:
         module = load_doctor()
@@ -121,6 +156,8 @@ def main() -> int:
         check_section_body_ignores_inline_mention(module)
         check_section_body_stops_at_next_heading(module)
         check_absent_heading_returns_empty(module)
+        check_quoted_heading_is_not_the_section(module)
+        check_quoted_only_heading_is_reported_with_its_cause(module)
     except CheckFailure as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

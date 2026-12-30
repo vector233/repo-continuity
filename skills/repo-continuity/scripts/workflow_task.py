@@ -13,8 +13,8 @@ from pathlib import Path
 
 from workflow_archive import (ArchiveError, has_unchecked_acceptance, learning_check_complete,
                               safe_path, write_artifact)
-from workflow_doctor import (experience_table_rows, field_list, find_heading, has_pending_experience_decision,
-                             has_pending_governed_gate)
+from workflow_doctor import (FENCED_CODE_RE, experience_table_rows, field_list, find_heading,
+                             has_pending_experience_decision, has_pending_governed_gate, mask_fenced, section_bounds)
 
 
 SAFE_SLUG_RE = re.compile(r"[^a-z0-9-]+")
@@ -157,11 +157,10 @@ def frontmatter_field(text: str, field: str) -> str | None:
 
 
 def section_span(text: str, section: str) -> tuple[int, int]:
-    heading = find_heading(text, section)
-    if heading is None:
+    bounds = section_bounds(text, section)
+    if bounds is None:
         raise WorkflowTaskError(f"WORK file is missing ## {section}")
-    following = re.search(r"^## ", text[heading.end() :], re.MULTILINE)
-    return heading.end(), heading.end() + following.start() if following else len(text)
+    return bounds
 
 
 def bullet_re(label: str, *, continued: bool) -> re.Pattern[str]:
@@ -170,20 +169,30 @@ def bullet_re(label: str, *, continued: bool) -> re.Pattern[str]:
     return re.compile(rf"^- {re.escape(label)}:(?P<value>.*{continuation})$", re.MULTILINE)
 
 
+def find_bullet(body: str, label: str, *, continued: bool) -> re.Match[str] | None:
+    """The label's bullet in a section body. One quoted in a fenced block is an example and is passed over."""
+    shown = mask_fenced(body)
+    return next((match for match in bullet_re(label, continued=continued).finditer(body)
+                 if shown.startswith("- ", match.start())), None)
+
+
 def section_bullet(text: str, section: str, label: str) -> str | None:
     start, end = section_span(text, section)
-    match = bullet_re(label, continued=True).search(text[start:end])
+    match = find_bullet(text[start:end], label, continued=True)
     return match.group("value").strip() if match else None
 
 
 def append_bullet(body: str, bullet: str) -> str:
     """Add a bullet after the section's last one, or after its prose when it has none."""
     lines = body.split("\n")
-    bullets = [index for index, line in enumerate(lines) if line.startswith("- ")]
+    bullets = [index for index, line in enumerate(mask_fenced(body).split("\n")) if line.startswith("- ")]
+    # A fenced block indented under the last bullet belongs to it whole, blank lines included.
+    blocks = {body.count("\n", 0, match.start()): body.count("\n", 0, match.start() + len(match.group().rstrip("\n")))
+              for match in FENCED_CODE_RE.finditer(body)}
     if bullets:
         last = bullets[-1]
         while last + 1 < len(lines) and lines[last + 1].strip() and lines[last + 1][0].isspace():
-            last += 1
+            last = blocks.get(last + 1, last + 1)
         lines.insert(last + 1, bullet)
     else:
         last = max((index for index, line in enumerate(lines) if line.strip()), default=0)
@@ -197,9 +206,9 @@ def set_section_bullet(text: str, section: str, label: str, value: str, *,
     start, end = section_span(text, section)
     body = text[start:end]
     replacement = f"- {label}: {single_line(value)}"
-    pattern = bullet_re(label, continued=continued)
-    if pattern.search(body):
-        body = pattern.sub(lambda _: replacement, body, count=1)
+    match = find_bullet(body, label, continued=continued)
+    if match:
+        body = body[: match.start()] + replacement + body[match.end() :]
     elif add_missing:
         body = append_bullet(body, replacement)
     else:

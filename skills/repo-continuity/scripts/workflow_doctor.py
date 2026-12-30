@@ -86,9 +86,12 @@ FENCED_CODE_RE = re.compile(
     re.DOTALL | re.MULTILINE,
 )
 INLINE_CODE_RE = re.compile(r"(`+)(?:.|\n)*?\1")
+# Every character str.splitlines() ends a line at stays, so the lines of a blanked text keep their numbers.
+NOT_A_LINE_BREAK_RE = re.compile(r"[^\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
 TOP_LEVEL_FIELD_RE = re.compile(r"^([A-Za-z0-9_-]+):[ \t]*(.*)$")
 SKILL_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
+NEXT_SECTION_RE = re.compile(r"^## ", re.MULTILINE)
 PROMOTION_COMPLETE_RE = re.compile(
     r"^-\s*Experience Promotion complete:\s*yes\s*$",
     re.IGNORECASE | re.MULTILINE,
@@ -154,6 +157,16 @@ def strip_code(text: str) -> str:
         return "\n" * match.group(0).count("\n")
 
     return INLINE_CODE_RE.sub(blank, FENCED_CODE_RE.sub(blank, text))
+
+
+def mask_fenced(text: str) -> str:
+    """The text with its fenced blocks blanked, every character and line still in its place.
+
+    A heading, table row or label quoted in a fenced block is an example, not part
+    of the record. Checks and commands find a record's structure in this view, and
+    a command then edits the original text at the same position.
+    """
+    return FENCED_CODE_RE.sub(lambda match: NOT_A_LINE_BREAK_RE.sub(" ", match.group(0)), text)
 
 
 def relative(root: Path, path: Path) -> Path:
@@ -405,16 +418,24 @@ def heading_re(heading: str) -> re.Pattern[str]:
 
 
 def find_heading(text: str, heading: str) -> re.Match[str] | None:
-    return heading_re(heading).search(text)
+    """The record's own heading. Its position holds in the original text."""
+    return heading_re(heading).search(mask_fenced(text))
+
+
+def section_bounds(text: str, heading: str) -> tuple[int, int] | None:
+    """Where a section's body starts and ends: from its heading to the record's next level-2 heading."""
+    masked = mask_fenced(text)
+    match = heading_re(heading).search(masked)
+    if match is None:
+        return None
+    following = NEXT_SECTION_RE.search(masked, match.end())
+    return match.end(), following.start() if following else len(text)
 
 
 def section_body(text: str, heading: str) -> str:
-    match = find_heading(text, heading)
-    if match is None:
-        return ""
-    rest = text[match.end() :]
-    following = re.search(r"^## ", rest, re.MULTILINE)
-    return rest[: following.start()] if following else rest
+    """A section's own content. A fenced block inside it is blank: what it quotes is not what the section states."""
+    bounds = section_bounds(text, heading)
+    return mask_fenced(text)[bounds[0] : bounds[1]] if bounds else ""
 
 
 def report_heading(
@@ -431,7 +452,8 @@ def report_heading(
     """
     match = find_heading(text, section)
     if match is None:
-        add(findings, "ERROR", f"{subject} is missing {section}", rel_path)
+        quoted = ": it appears only inside a fenced code block" if heading_re(section).search(text) else ""
+        add(findings, "ERROR", f"{subject} is missing {section}{quoted}", rel_path)
         return
     expected = section.strip().removeprefix("##").strip()
     if match.group("title") != expected:
@@ -471,14 +493,6 @@ def split_markdown_table_row(line: str) -> list[str]:
     return cells
 
 
-def fenced_line_numbers(text: str) -> set[int]:
-    """Numbers, as str.splitlines() counts them, of the lines inside fenced code blocks."""
-    fenced: set[int] = set()
-    for match in FENCED_CODE_RE.finditer(text):
-        fenced.update(range(len(text[: match.start()].splitlines()), len(text[: match.end()].splitlines())))
-    return fenced
-
-
 def experience_table_rows(text: str) -> list[tuple[int, list[str]]]:
     """Candidate rows, each with its line number, from every section headed Experience Candidates.
 
@@ -489,11 +503,8 @@ def experience_table_rows(text: str) -> list[tuple[int, list[str]]]:
     """
     rows: list[tuple[int, list[str]]] = []
     heading = heading_re("Experience Candidates")
-    fenced = fenced_line_numbers(text)
     inside = False
-    for index, line in enumerate(text.splitlines()):
-        if index in fenced:
-            continue
+    for index, line in enumerate(mask_fenced(text).splitlines()):
         if heading.match(line):
             inside = True
         elif line.startswith("## "):
@@ -643,7 +654,7 @@ def check_artifacts(root: Path, findings: list[Finding], full: bool = False) -> 
                 )
             add(findings, "INFO", f"active work: status={status}, branch={branch or 'unknown'}", rel_path)
         if status == "done" and not field_value(text, "archive_ref"):
-            if not PROMOTION_COMPLETE_RE.search(text):
+            if not PROMOTION_COMPLETE_RE.search(mask_fenced(text)):
                 add(findings, "ERROR", "closed work has incomplete Experience Promotion", rel_path)
             if not candidates:
                 add(findings, "ERROR", "closed work has no experience candidate row; record each lesson "

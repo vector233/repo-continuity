@@ -284,7 +284,7 @@ def validate_terminal_evidence(source: Path, text: str) -> None:
     """Validate the record being compacted without reading unrelated historical work."""
     from workflow_doctor import (WORK_REQUIRED_SECTIONS, INITIATIVE_REQUIRED_SECTIONS,
                                  field_value, find_heading, has_pending_governed_gate,
-                                 has_pending_initiative_gate, PROMOTION_COMPLETE_RE,
+                                 has_pending_initiative_gate, mask_fenced, PROMOTION_COMPLETE_RE,
                                  section_body)
 
     kind = "work_id" if source.stem.startswith("WORK-") else "initiative_id"
@@ -298,7 +298,7 @@ def validate_terminal_evidence(source: Path, text: str) -> None:
     if kind == "work_id":
         if field_value(text, "route") not in {"tracked", "governed"}:
             raise ArchiveError("WORK route must be tracked or governed")
-        if not PROMOTION_COMPLETE_RE.search(text) or not learning_check_complete(text):
+        if not PROMOTION_COMPLETE_RE.search(mask_fenced(text)) or not learning_check_complete(text):
             raise ArchiveError("finish the Learning Check and decide every candidate before archival")
         if field_value(text, "route") == "governed" and has_pending_governed_gate(text):
             raise ArchiveError("resolve or explicitly waive pending governed gates before archival")

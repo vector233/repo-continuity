@@ -824,8 +824,12 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
 
     def test_a_table_quoted_in_a_fenced_block_is_not_part_of_the_learning_check(self):
-        # Line numbers stay those of str.splitlines(), which the commands write by, whatever a block contains.
-        self.assertEqual(doctor.fenced_line_numbers("a\n```\nx\x0cy\n```\nb\n"), {1, 2, 3, 4})
+        # A blanked text keeps every position and, whatever a block contains, the line numbers that
+        # str.splitlines() gives and the commands write by.
+        sample = "a\n```\nx\x0cy\u2028z\n```\nb\n"
+        shown = doctor.mask_fenced(sample)
+        self.assertEqual((len(shown), [len(line) for line in shown.splitlines()], shown.split()),
+                         (len(sample), [len(line) for line in sample.splitlines()], ["a", "b"]))
         path = self.make_work(close=False)
         text = path.read_text()
         placeholder = next(line for line in text.splitlines() if line.endswith("| pending |  |  |"))
@@ -847,18 +851,19 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn("missing its writable row", self.call(
             "workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson", expected=1).stderr)
         self.assertEqual(path.read_bytes(), before)
-        # A pending row in an example neither blocks the real table nor takes what a command writes, and a
-        # heading quoted above the real table does not end its section.
+        # A pending row in an example neither blocks the real table nor takes what a command writes, whether the
+        # example has a heading of its own or sits inside the real section, and a heading quoted above the real
+        # table does not end its section.
         example = quoted("|  | fact | pending |  |  |")
-        path.write_text(text.replace(
-            "## Experience Candidates\n\n",
-            "## Experience Candidates\n\n```text\n## how the rows were collected\n```\n\n") + example)
+        inner = "```text\n## how the rows were collected\n|  | fact | pending |  |  |\n```\n\n"
+        path.write_text(text.replace("## Experience Candidates\n\n", "## Experience Candidates\n\n" + inner) + example)
         self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
         self.assertFalse(doctor.has_pending_experience_decision(path.read_text()))
         self.call("workflow_task.py", "learn-add", path.stem, "--candidate", "Pin the fixture clock",
                   "--shape", "gotcha", "--evidence", "second review")
         written = path.read_text()
         self.assertTrue(written.endswith(example))
+        self.assertIn("## Experience Candidates\n\n" + inner, written)
         self.assertIn("| Learning Check: No additional reusable lesson |\n| Pin the fixture clock | gotcha | pending |",
                       written)
         self.call("workflow_task.py", "learn-decide", path.stem, "--candidate", "Pin the fixture clock",
@@ -897,6 +902,100 @@ class LifecycleTests(unittest.TestCase):
         before = path.read_bytes()
         self.assertIn("pending decision", self.close(path, expected=1).stderr)
         self.assertEqual(path.read_bytes(), before)
+
+    def test_a_record_quoted_in_a_review_is_not_read_or_written_as_the_record(self):
+        fresh = (self.root / "zettelkasten/templates/work-item.md").read_text()
+        # The review quotes the record as it stood: an undecided candidate and an unfilled closure.
+        quoted = ("The record before this change:\n\n```markdown\n## Experience Candidates\n"
+                  + doctor.section_body(fresh, "Experience Candidates") + "## Closure\n"
+                  + doctor.section_body(fresh, "Closure").rstrip("\n") + "\n```\n\n")
+        self.assertIn("| pending |  |  |\n", quoted)
+        self.assertIn("- Acceptance complete: yes / no\n", quoted)
+        path = self.make_work(close=False)
+        self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
+        text = path.read_text()
+        self.assertEqual(text.count("## Experience Candidates\n"), 1)
+        path.write_text(text.replace("## Experience Candidates\n", quoted + "## Experience Candidates\n"))
+        self.close(path)
+        written = path.read_text()
+        self.assertIn(quoted, written)
+        closure = doctor.section_body(written, "Closure")
+        for label in ("Acceptance complete", "Required gates closed", "Experience Promotion complete",
+                      "Durable writeback complete"):
+            self.assertIn(f"- {label}: yes\n", closure)
+        self.assertIn("- Integration result: Verified fixture\n", closure)
+        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
+        # Closed by hand with only the quote filled in: the record itself still states nothing.
+        filled = quoted.replace(": yes / no", ": yes").replace("- Integration result:", "- Integration result: merged")
+        self.assertEqual(filled.count(": yes\n"), 4)
+        path.write_text(task.set_frontmatter_field(text, "status", "done").replace(
+            "## Experience Candidates\n", filled + "## Experience Candidates\n"))
+        code, output = self.check(full=True)
+        self.assertEqual(code, 1)
+        self.assertIn("closed work has incomplete Experience Promotion", output)
+        self.assertIn("finish the Learning Check", self.archive(path, expected=1).stderr)
+        # A required section that exists only as a quote is missing, and the finding says why.
+        path.write_text(text.replace("## Experience Candidates\n", quoted, 1))
+        self.assertIn("work item is missing ## Experience Candidates: it appears only inside a fenced code block",
+                      self.check(full=True)[1])
+        before = path.read_bytes()
+        result = self.call("workflow_task.py", "learn-add", path.stem, "--candidate", "Record the clock source",
+                           "--shape", "fact", "--evidence", "third review", expected=1)
+        self.assertIn("missing ## Experience Candidates", result.stderr)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_quoted_acceptance_and_gates_do_not_stand_in_for_the_record(self):
+        path = self.make_work(close=False, route="governed")
+        self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
+        text = path.read_text()
+        self.assertEqual((text.count("## Parent Coordination\n"), text.count("- [x] Criterion 2\n")), (1, 1))
+        # An earlier draft, quoted ahead of the real sections, shows everything settled. In the record itself a
+        # criterion is still open, after a note whose quoted heading must not end the section, and so is a gate.
+        draft = ("## Earlier Draft\n\n```markdown\n## Goal And Acceptance\n\n- [x] Quoted criterion\n\n"
+                 "## Governed Gates\n\n| Gate or decision | Owner or approver | Required evidence | Status |\n"
+                 "|---|---|---|---|\n| Quoted review | owner | evidence | approved |\n```\n\n")
+        note = "```markdown\n## Heading of the note this criterion refers to\n```\n\n"
+        path.write_text(text.replace("## Parent Coordination\n", draft + "## Parent Coordination\n").replace(
+            "- [x] Criterion 2\n", note + "- [ ] Criterion 2\n"))
+        self.assertTrue(doctor.has_pending_governed_gate(path.read_text()))
+        self.assertTrue(archive.has_unchecked_acceptance(path.read_text()))
+        route = archive.route_path(self.root, path)
+        before = (path.read_bytes(), route.read_bytes())
+        self.assertIn("governed gates still contain a pending gate", self.close(path, expected=1).stderr)
+        path.write_text(path.read_text().replace("|  |  |  | pending |", "| Review | owner | evidence | approved |"))
+        self.assertIn("unchecked", self.close(path, expected=1).stderr)
+        path.write_text(path.read_text().replace("| Review | owner | evidence | approved |", "|  |  |  | pending |"))
+        self.assertEqual((path.read_bytes(), route.read_bytes()), before)
+        path.write_text(path.read_text().replace("|  |  |  | pending |", "| Review | owner | evidence | approved |").replace(
+            "- [ ] Criterion 2\n", "- [x] Criterion 2\n"))
+        self.close(path)
+        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
+
+    def test_checkpoint_reads_and_writes_its_labels_outside_quoted_examples(self):
+        path = self.make_work(close=False)
+        text = path.read_text()
+        labels = "- Last completed step:\n- Commit:\n- Validation:\n"
+        self.assertEqual(text.count(labels), 1)
+        quoted = "```markdown\n- Commit: abc1234, as the handoff note showed it\n- Validation: quoted run\n```\n"
+        # The quote comes first. The record's own Validation carries its evidence as an indented block.
+        path.write_text(text.replace(labels, quoted + "\n- Last completed step:\n- Commit:\n"
+                                     "- Validation: earlier run\n  ```text\n  stale output\n  ```\n"))
+        self.checkpoint(path, "--commit", "abcdef3")
+        written = path.read_text()
+        self.assertIn(quoted + "\n- Last completed step: slice one\n- Commit: abcdef3\n"
+                      "- Validation: tests pass in C:\\new\\1\n- Worktree status:", written)
+        self.assertNotIn("stale output", written)
+        # A label the record lacks is added after its own last bullet and the block indented under it, blank
+        # line included, and not inside a quote that ends the section.
+        own = "- Last completed step:\n- Validation:\n- Worktree status:\n- Risks or unresolved decisions:\n- Next allowed action:\n"
+        kept = "- Handoff note: as received\n  ```text\n  first line\n\n  - Commit: quoted under the last bullet\n  ```\n"
+        self.assertEqual(text.replace("- Commit:\n", "").count(own), 1)
+        path.write_text(text.replace("- Commit:\n", "").replace(own, own + kept + "\n" + quoted))
+        for commit in ("abcdef3", "abcdef4"):
+            self.checkpoint(path, "--commit", commit)
+            self.assertIn("- Next allowed action: start slice two\n" + kept + f"- Commit: {commit}\n\n" + quoted,
+                          path.read_text())
+        self.assertEqual(self.check()[0], 0, self.check()[1])
 
     def test_a_pending_row_that_already_holds_evidence_is_never_overwritten(self):
         path = self.make_work(close=False)
