@@ -731,6 +731,22 @@ class LifecycleTests(unittest.TestCase):
         self.close(path)
         self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
 
+    def test_separator_and_empty_rows_are_not_candidates_for_checks_or_commands(self):
+        path = self.make_work(close=False)
+        text = path.read_text()
+        placeholder = next(line for line in text.splitlines() if line.endswith("| pending |  |  |"))
+        table = "|---|---|---|---|---|\n" + placeholder + "\n"
+        self.assertEqual(text.count(table), 1)
+        path.write_text(text.replace(
+            table, "| :--- | ---- | :---: | --- | ---: |\n" + placeholder + "\n|  |  |  |  |  |\n"))
+        self.assertEqual(self.check()[0], 0, self.check()[1])
+        self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
+        reported = json.loads(self.call(
+            "workflow_task.py", "learn-status", path.stem, "--require-complete", "--json").stdout)
+        self.assertEqual([row["candidate"] for row in reported["candidates"]], ["No reusable lesson"])
+        self.close(path)
+        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
+
 
 if __name__ == "__main__":
     unittest.main()

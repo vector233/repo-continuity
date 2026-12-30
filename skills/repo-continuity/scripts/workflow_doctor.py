@@ -465,13 +465,30 @@ def split_markdown_table_row(line: str) -> list[str]:
     return cells
 
 
-def experience_candidate_rows(text: str) -> list[list[str]]:
-    rows: list[list[str]] = []
-    for line in section_body(text, "Experience Candidates").splitlines():
-        cells = split_markdown_table_row(line)
-        if len(cells) >= 5 and cells[0] not in {"Candidate", "---"}:
-            rows.append(cells)
+def experience_table_rows(text: str) -> list[tuple[int, list[str]]]:
+    """Candidate rows of the Experience Candidates table, each with its line number.
+
+    Checks and commands share this one parse. A second rule for what a row is
+    lets a command write a table that the checks then refuse.
+    """
+    rows: list[tuple[int, list[str]]] = []
+    lines = text.splitlines()
+    heading = heading_re("Experience Candidates")
+    start = next((index for index, line in enumerate(lines) if heading.match(line)), len(lines))
+    for index in range(start + 1, len(lines)):
+        if lines[index].startswith("## "):
+            break
+        cells = split_markdown_table_row(lines[index])
+        if len(cells) < 5 or cells[0] == "Candidate":
+            continue
+        if all(not cell or set(cell) <= {"-", ":"} for cell in cells):
+            continue  # the separator under the header, whatever its alignment, or an empty row
+        rows.append((index, cells))
     return rows
+
+
+def experience_candidate_rows(text: str) -> list[list[str]]:
+    return [cells for _, cells in experience_table_rows(text)]
 
 
 def has_pending_experience_decision(text: str) -> bool:

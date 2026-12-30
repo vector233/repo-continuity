@@ -13,8 +13,8 @@ from pathlib import Path
 
 from workflow_archive import (ArchiveError, has_unchecked_acceptance, learning_check_complete,
                               safe_path, write_artifact)
-from workflow_doctor import (experience_candidate_rows, field_list, find_heading, has_pending_experience_decision,
-                             has_pending_governed_gate, heading_re, split_markdown_table_row)
+from workflow_doctor import (experience_table_rows, field_list, find_heading, has_pending_experience_decision,
+                             has_pending_governed_gate)
 
 
 SAFE_SLUG_RE = re.compile(r"[^a-z0-9-]+")
@@ -241,25 +241,10 @@ def markdown_cell(value: str) -> str:
 
 
 def experience_rows(text: str) -> list[tuple[int, list[str]]]:
-    """Table rows with their line numbers, for the commands that write the table."""
-    lines = text.splitlines()
-    heading = heading_re("Experience Candidates")
-    section_start = next((index for index, line in enumerate(lines) if heading.match(line)), None)
-    if section_start is None:
+    """Candidate rows with their line numbers, as the doctor and archive read them."""
+    if find_heading(text, "Experience Candidates") is None:
         raise WorkflowTaskError("WORK file is missing ## Experience Candidates")
-    section_end = next(
-        (index for index in range(section_start + 1, len(lines)) if lines[index].startswith("## ")),
-        len(lines),
-    )
-    rows: list[tuple[int, list[str]]] = []
-    for index in range(section_start + 1, section_end):
-        cells = split_markdown_table_row(lines[index])
-        if len(cells) < 5 or cells[0] == "Candidate":
-            continue
-        if all(not cell or set(cell) <= {"-", ":"} for cell in cells):
-            continue
-        rows.append((index, cells))
-    return rows
+    return experience_table_rows(text)
 
 
 def experience_row(
@@ -289,13 +274,6 @@ def replace_or_append_experience_row(text: str, row: str) -> str:
     else:
         raise WorkflowTaskError("Experience Candidates table is missing its writable row")
     return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
-
-
-def learning_rows(text: str) -> list[list[str]]:
-    """The candidate rows as the doctor and archive read them, so every verdict rests on one parse."""
-    if find_heading(text, "Experience Candidates") is None:
-        raise WorkflowTaskError("WORK file is missing ## Experience Candidates")
-    return experience_candidate_rows(text)
 
 
 def invalid_experience_decisions(rows: list[list[str]]) -> list[str]:
@@ -639,7 +617,7 @@ def command_learn_status(args: argparse.Namespace) -> int:
     root = repository_root(args.root)
     path = require_work(root, args.work_id)
     text = path.read_text(encoding="utf-8")
-    rows = learning_rows(text)
+    rows = [cells for _, cells in experience_rows(text)]
     candidates = [
         {
             "candidate": cells[0] or "<learning-check-required>",
@@ -694,7 +672,7 @@ def command_close(args: argparse.Namespace) -> int:
     text = path.read_text(encoding="utf-8")
     if has_pending_experience_decision(text):
         raise WorkflowTaskError("experience candidates still contain a pending decision")
-    invalid = invalid_experience_decisions(learning_rows(text))
+    invalid = invalid_experience_decisions([cells for _, cells in experience_rows(text)])
     if invalid:
         raise WorkflowTaskError(invalid_decision_message(invalid))
     if frontmatter_field(text, "route") == "governed" and has_pending_governed_gate(text):
