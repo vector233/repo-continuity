@@ -830,7 +830,8 @@ class LifecycleTests(unittest.TestCase):
     def test_a_table_quoted_in_a_fenced_block_is_not_part_of_the_learning_check(self):
         # A blanked text keeps every position and, whatever a block contains, the line numbers that
         # str.splitlines() gives and the commands write by.
-        sample = "a\n```\nx\x0cy\u2028z\n```\nb\n"
+        breaks = "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\r"
+        sample = "a\n```\n" + "".join(f"x{char}" for char in breaks) + "y\r\nz\n```\nb\n"
         shown = doctor.mask_fenced(sample)
         self.assertEqual((len(shown), [len(line) for line in shown.splitlines()], shown.split()),
                          (len(sample), [len(line) for line in sample.splitlines()], ["a", "b"]))
