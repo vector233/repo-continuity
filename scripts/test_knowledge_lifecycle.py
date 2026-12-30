@@ -1012,27 +1012,28 @@ class LifecycleTests(unittest.TestCase):
         path = self.make_work(close=False)
         self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
         text = path.read_text()
+        labels = ("- Last completed step:\n- Commit:\n- Validation:\n- Worktree status:\n"
+                  "- Risks or unresolved decisions:\n- Next allowed action:\n")
         last = "- Next allowed action:\n"
-        self.assertEqual((text.count("- Validation:\n"), text.count(last)), (1, 1))
-        # A handoff note pastes raw output and never closes its block, so the rest of the file reads as code.
-        opened = "- Handoff note: as received\n  ```text\n  raw output\n"
-        path.write_text(text.replace("- Validation:\n", "").replace(last, last + opened))
-        before = path.read_bytes()
-        # The only place for the label the record lacks is inside that block, where it would never be read back.
-        result = self.checkpoint(path, expected=1)
-        self.assertIn("## Context Checkpoint holds a fenced code block that is never closed", result.stderr)
-        self.assertIn("'- Validation:'", result.stderr)
-        self.assertEqual(path.read_bytes(), before)
-        # The closure below is hidden with everything else, and the refusal says where it went.
-        result = self.close(path, expected=1)
-        self.assertIn("missing ## Closure: it appears only inside a fenced code block", result.stderr)
-        self.assertEqual(path.read_bytes(), before)
-        # A block left open below the bullets hides nothing the label needs: it goes in above the block.
+        self.assertEqual((text.count(labels), text.count("- Validation:\n")), (1, 1))
+        # Pasted output is left open at the margin, so the rest of the file reads as code. A label the record
+        # lacks goes in above the block, and the closure below is hidden, which the refusal says.
         path.write_text(text.replace("- Validation:\n", "").replace(last, last + "```text\nraw output\n"))
         self.checkpoint(path)
         self.assertIn(last.rstrip("\n") + " start slice two\n- Validation: tests pass in C:\\new\\1\n```text\n", path.read_text())
-        # Left open under a label whose whole value is replaced, the block's lines go with the old value as
-        # far as they are indented, and nothing below them is taken along.
+        before = path.read_bytes()
+        result = self.close(path, expected=1)
+        self.assertIn("missing ## Closure: it appears only inside a fenced code block", result.stderr)
+        self.assertEqual(path.read_bytes(), before)
+        # With no bullet above the block, the only place for a label is inside it, where it would never be read back.
+        path.write_text(text.replace(labels, "```text\nraw output\n"))
+        before = path.read_bytes()
+        result = self.checkpoint(path, expected=1)
+        self.assertIn("## Context Checkpoint holds a fenced code block that is never closed", result.stderr)
+        self.assertIn("'- Last completed step:'", result.stderr)
+        self.assertEqual(path.read_bytes(), before)
+        # Left open under a label whose whole value is replaced, the block goes with the old value and nothing
+        # below it is taken along.
         path.write_text(text.replace("- Validation:\n", "- Validation: see\n  ```text\n  raw output\n"))
         self.checkpoint(path)
         written = path.read_text()
@@ -1040,14 +1041,111 @@ class LifecycleTests(unittest.TestCase):
         self.assertNotIn("raw output", written)
         self.assertEqual(written[written.index("- Next allowed action:"):],
                          text[text.index("- Next allowed action:"):].replace(last, last.rstrip("\n") + " start slice two\n"))
-        # Closing the block is all the record needs.
-        path.write_bytes(before)
-        path.write_text(path.read_text().replace(opened, opened + "  ```\n"))
+        # Left open under the last bullet, the block ends with that bullet: the label the record lacks goes
+        # after it, and the sections below are still read.
+        opened = "- Handoff note: as received\n  ```text\n  raw output\n"
+        path.write_text(text.replace("- Validation:\n", "").replace(last, last + opened))
         for _ in range(2):
             self.checkpoint(path)
-        self.assertIn(opened + "  ```\n- Validation: tests pass in C:\\new\\1\n", path.read_text())
-        self.assertEqual(path.read_text().count("- Validation:"), 1)
+        written = path.read_text()
+        self.assertIn(opened + "- Validation: tests pass in C:\\new\\1\n", written)
+        self.assertEqual(written.count("- Validation:"), 1)
+        self.assertEqual(written[written.index("## Closure"):], text[text.index("## Closure"):])
         self.close(path)
+        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
+
+    def test_checkpoint_replaces_one_bullet_and_leaves_the_next_one_whole(self):
+        path = self.make_work(close=False)
+        text = path.read_text()
+        self.assertEqual((text.count("- Validation:\n"), text.count("- Risks or unresolved decisions:\n")), (1, 1))
+        kept = "- Handoff note: keep\n  ~~~sh\n  save_backup\n  ~~~\n"
+        # The old value's block was never closed, or it sits in an item of its own. Either way the bullet
+        # ends where the next one starts, and the next one has a block as well.
+        for old in ("- Validation: old check\n  ~~~text\n  previous output\n",
+                    "- Validation: old check\n  - ~~~text\n    previous output\n\n    its summary\n    ~~~\n"):
+            path.write_text(text.replace("- Validation:\n", old + kept))
+            self.checkpoint(path)
+            written = path.read_text()
+            self.assertIn("- Validation: tests pass in C:\\new\\1\n" + kept + "- Worktree status:", written)
+            self.assertNotIn("previous output", written)
+            self.assertNotIn("its summary", written)
+        # A block that stands free under the label, its fence one column in, is no part of the old value. It
+        # stays whole, the part after its blank line too.
+        free = " ~~~text\n earlier output\n\n its summary\n ~~~\n"
+        path.write_text(text.replace("- Validation:\n", "- Validation: old check\n" + free + kept))
+        self.checkpoint(path)
+        self.assertIn("- Validation: tests pass in C:\\new\\1\n" + free + kept + "- Worktree status:", path.read_text())
+        # A block left open under the old value takes nothing from the sections below, whatever blocks they hold.
+        tail = "\n## Review Notes\n\n~~~sh\nrun the suite\n~~~\n"
+        path.write_text(text.replace("- Validation:\n", "- Validation: old check\n  ~~~text\n  previous output\n").replace(
+            "- Risks or unresolved decisions:\n", "- Risks or unresolved decisions: keep this risk\n") + tail)
+        self.checkpoint(path)
+        written = path.read_text()
+        self.assertNotIn("previous output", written)
+        self.assertIn("- Validation: tests pass in C:\\new\\1\n- Worktree status:", written)
+        self.assertIn("- Risks or unresolved decisions: keep this risk\n", written)
+        self.assertEqual(written[written.index("## Closure"):], text[text.index("## Closure"):] + tail)
+        self.assertEqual(self.check()[0], 0, self.check()[1])
+
+    def test_a_fence_is_read_where_markdown_reads_it(self):
+        path = self.make_work(close=False, route="governed")
+        self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
+        text = path.read_text()
+        gates = "| Gate or decision | Owner or approver | Required evidence | Status |\n|---|---|---|---|\n"
+        self.assertEqual((text.count(gates + "|  |  |  | pending |\n"), text.count("- [x] Criterion 2\n"),
+                          text.count("## Closure\n")), (1, 1, 1))
+        approved = text.replace(gates + "|  |  |  | pending |\n", gates + "| Review | owner | evidence | approved |\n")
+        listed = "- ~~~sh\n  make check\n  ~~~\n\n"
+        route = archive.route_path(self.root, path)
+        # A block that opens after a list marker ends at its own closing fence, and fence markers shown as
+        # indented code open nothing. Neither hides the gate or the criterion that follows.
+        for changed, refusal in (
+            (text.replace(gates + "|  |  |  | pending |\n",
+                          listed + gates + "| Review | owner | evidence | pending |\n\n~~~text\noutput\n~~~\n"),
+             "governed gates still contain a pending gate"),
+            (text.replace(gates + "|  |  |  | pending |\n",
+                          "Open it like this:\n\n    ~~~sh\n\n" + gates + "| Review | owner | evidence | pending |\n\n"
+                          "and end it like this:\n\n    ~~~\n"),
+             "governed gates still contain a pending gate"),
+            (approved.replace("- [x] Criterion 2\n", "- [x] Criterion 2\n" + listed
+                              + "- [ ] Criterion 3 is still open\n\n~~~text\noutput\n~~~\n"),
+             "unchecked"),
+        ):
+            path.write_text(changed)
+            before = (path.read_bytes(), route.read_bytes())
+            self.assertIn(refusal, self.close(path, expected=1).stderr)
+            self.assertEqual((path.read_bytes(), route.read_bytes()), before)
+        # The closure that is filled is the record's own, not the one a review quotes after it.
+        real = text[text.index("## Closure\n"):text.index("\n## Investigation Detail")]
+        quoted = "\n## Review Notes\n\nThe closure should read:\n\n~~~\n" + real + "\n~~~\n"
+        path.write_text(approved.replace("## Closure\n", "## Handoff\n\n" + listed + "## Closure\n") + quoted)
+        self.close(path)
+        written = path.read_text()
+        self.assertTrue(written.endswith(quoted))
+        self.assertIn("- Integration result: Verified fixture\n", doctor.section_body(written, "Closure"))
+        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
+
+    def test_a_record_with_crlf_line_endings_is_archived_by_the_same_reading(self):
+        path = self.make_work()
+        text = path.read_text()
+        section = text[text.index("## Experience Candidates\n"):text.index("## Context Checkpoint\n")]
+        head = next(line for line in section.splitlines() if line.startswith("| Candidate |")) + "\n|---|---|---|---|---|\n"
+        decided = head + "| Pin the fixture clock | gotcha | not-promoted | work item | Evidence: verified |\n"
+        block = "~~~log\nok\n~~~\n\n"
+        # The candidates close the file, so a block that is read as never closed hides nothing but them.
+        moved = text.replace(section, "") + "\n## Experience Candidates\n\n"
+        # A candidate that is still pending after a closed block keeps the record out of the archive.
+        for ending in ("\n", "\r\n"):
+            path.write_bytes((moved + decided + "\n" + block + head
+                              + "| Budget the retries | rule | pending |  | Evidence: collect traces |\n").replace("\n", ending).encode())
+            before = path.read_bytes()
+            self.assertIn("finish the Learning Check", self.archive(path, expected=1).stderr)
+            self.assertEqual(path.read_bytes(), before)
+        # A block ahead of a decided table does not hide the table, and the snapshot is checked by the same reading.
+        original = (moved + block + decided).replace("\n", "\r\n").encode()
+        path.write_bytes(original)
+        self.archive(path)
+        self.assertEqual(self.snapshot(path).read_bytes(), original)
         self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
 
     def test_a_pending_row_that_already_holds_evidence_is_never_overwritten(self):

@@ -117,6 +117,67 @@ def check_code_span_at_line_start_opens_no_block(module) -> None:
         raise CheckFailure(f"a tilde fence with a backtick in its info string is a block, got {found}")
 
 
+def check_blocks_follow_list_items_and_block_quotes(module) -> None:
+    # Each text with its fenced blocks: first line, last line, whether it closes, and whether a list item
+    # or block quote holds it. They are the lines that Markdown renders as fenced code.
+    cases = (
+        # A fence may follow a list marker, and the block is closed from inside the item.
+        ("- ~~~sh\n  make check\n  ~~~\n\ntext\n\n~~~\ncode\n~~~\n", [(0, 2, True, True), (6, 8, True, False)]),
+        ("1. step\n   - ```\n     code\n     ```\n   > ~~~\n   > code\n   > ~~~\n",
+         [(1, 3, True, True), (4, 6, True, True)]),
+        ("-\t~~~\n\tcode\n\t~~~\n", [(0, 2, True, True)]),
+        # Four columns in from the margin is an indented code block, its fence markers included. Inside a
+        # list item the columns count from where the item's content starts.
+        ("Like this:\n\n    ~~~sh\n\ntext\n\n    ~~~\n", []),
+        ("- item\n\n      ~~~\n      literal\n      ~~~\n", []),
+        ("- item\n\n     ~~~\n     code\n     ~~~\n", [(2, 4, True, True)]),
+        # A closing fence has the same character, is at least as long and carries nothing after it.
+        ("~~~\n~~~~  \ncode\n", [(0, 1, True, False)]),
+        ("```\n    ```\ncode\n```\n", [(0, 3, True, False)]),
+        ("``` a`b\ntext\n```\ncode\n", [(2, 3, False, False)]),
+        # A block that never closes ends with the list item or block quote around it, or with the text.
+        ("- note\n  ~~~\n  raw\n- next\n\n~~~\nopen\n", [(1, 2, False, True), (5, 6, False, False)]),
+        ("> ~~~\ncode\n~~~\n", [(0, 0, False, True), (2, 2, False, False)]),
+        # An item goes on in a line that continues its paragraph. An item with nothing in it ends at a blank
+        # line, and three hyphens are a thematic break, not an item.
+        ("- item\ncontinued\n  ~~~\n  code\n  ~~~\n", [(2, 4, True, True)]),
+        ("-\n  ~~~\n  code\n  ~~~\n", [(1, 3, True, True)]),
+        ("-\n\n  ~~~\n  code\n  ~~~\n", [(2, 4, True, False)]),
+        ("- - -\n  ~~~\n  code\n  ~~~\n", [(1, 3, True, False)]),
+        # A paragraph takes an indented line as its own, and only a bullet with text or an item numbered 1
+        # starts in the middle of it.
+        ("text\n    ~~~\nmore\n", []),
+        ("text\n2. ~~~\nmore\n~~~\nend\n", [(3, 4, False, False)]),
+        ("text\n    ~~~\n2. ~~~\nmore\n", []),
+        ("text\n1. ~~~\n   code\n   ~~~\n", [(1, 3, True, True)]),
+        # An underline turns the paragraph into a heading, and any item starts after that.
+        ("Title\n==\n2. ~~~\n   code\n   ~~~\n", [(2, 4, True, True)]),
+        # Five columns after its marker, an item starts with indented code.
+        ("-      ~~~\n  text\n", []),
+        # Line endings do not matter.
+        ("a\r\n~~~\r\ncode\r\n~~~\r\nb\r\n", [(1, 3, True, False)]),
+    )
+    for text, expected in cases:
+        found = module.fenced_blocks(text.split("\n"))
+        if found != expected:
+            raise CheckFailure(f"the fenced blocks of {text!r} must be {expected}, got {found}")
+
+
+def check_links_around_blocks_in_lists_and_indented_code(module) -> None:
+    cases = (
+        # The block opens after the list marker. Reading its closing fence as an opening one hides the real
+        # link and shows the conditional of the next block.
+        "- ~~~sh\n  [[ -f inside ]]\n  ~~~\n\n[[project]]\n\n~~~\n[[ -d inside ]]\n~~~\n",
+        # Fence markers shown as indented code open nothing.
+        "Open it like this:\n\n    ~~~sh\n\n[[project]]\n\nand end it like this:\n\n    ~~~\n",
+        "~~~\r\n[[ -f inside ]]\r\n~~~\r\n[[project]]\r\n",
+    )
+    for text in cases:
+        found = targets(module, text)
+        if found != ["project"]:
+            raise CheckFailure(f"only the link outside the blocks must be scanned, got {found} for {text!r}")
+
+
 def main() -> int:
     try:
         module = load_doctor()
@@ -128,6 +189,8 @@ def main() -> int:
         check_unclosed_fence(module)
         check_marker_quoted_in_a_block_does_not_end_it(module)
         check_code_span_at_line_start_opens_no_block(module)
+        check_blocks_follow_list_items_and_block_quotes(module)
+        check_links_around_blocks_in_lists_and_indented_code(module)
     except CheckFailure as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

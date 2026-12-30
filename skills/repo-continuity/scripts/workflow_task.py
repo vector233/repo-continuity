@@ -13,7 +13,7 @@ from pathlib import Path
 
 from workflow_archive import (ArchiveError, has_unchecked_acceptance, learning_check_complete,
                               safe_path, write_artifact)
-from workflow_doctor import (FENCED_CODE_RE, experience_table_rows, field_list, find_heading,
+from workflow_doctor import (experience_table_rows, fenced_blocks, field_list, find_heading,
                              has_pending_experience_decision, has_pending_governed_gate, mask_fenced, quoted_only,
                              section_bounds)
 
@@ -171,15 +171,18 @@ def section_span(text: str, section: str) -> tuple[int, int]:
 def bullet_end(body: str, first: int) -> int:
     """The last line of the bullet that starts on line `first`: the lines indented under it belong to it.
 
-    A fenced block among them belongs to it whole, blank lines included. A block that never closes has no end
-    to keep whole, so only its indented lines count and the rest of the section stays out of the bullet.
+    So do the blank lines of a fenced block nested under it, which keeps that block whole. A line at the margin
+    never belongs to it, and neither does a fenced block that stands free, even one whose fence is indented.
     """
     lines = body.split("\n")
-    blocks = {body.count("\n", 0, match.start()): body.count("\n", 0, match.end())
-              for match in FENCED_CODE_RE.finditer(body) if match["closed"] is not None}
+    blocks = fenced_blocks(lines)
+    free = {start for start, _, _, nested in blocks if not nested}
+    fenced = {index for start, end, _, _ in blocks for index in range(start, end + 1)}
     last = first
-    while last + 1 < len(lines) and lines[last + 1].strip() and lines[last + 1][0] in " \t":
-        last = blocks.get(last + 1, last + 1)
+    # A block that stands free is never entered, so a blank line met inside a block lies in a nested one.
+    while last + 1 < len(lines) and last + 1 not in free and (
+            lines[last + 1][0] in " \t" if lines[last + 1].strip() else last + 1 in fenced):
+        last += 1
     return last
 
 

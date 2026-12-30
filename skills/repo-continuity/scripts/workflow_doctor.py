@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
@@ -78,15 +79,15 @@ EXPERIENCE_DECISIONS = {"pending", "promoted", "updated", "no-op", "not-promoted
 
 PLACEHOLDER_RE = re.compile(r"\{\{[A-Z_]+\}\}")
 WIKI_LINK_RE = re.compile(r"(?<!!)\[\[([^\]|#]+)")
-# Markdown's own rule. The info string of a backtick fence holds no backtick, so a code span that starts a
-# line opens nothing. A block ends at a line of the same character, at least as long, with nothing after it,
-# so a marker quoted inside the block does not end it. An unclosed block runs to the end of the text,
-# and only a block that has its closing line matches the group named closed.
-FENCED_CODE_RE = re.compile(
-    r"^[ \t]*((`|~)\2{2,})(?!\2)(?:(?<=`)[^`\n]*|(?<=~)[^\n]*)\n.*?(?:^(?P<closed>[ \t]*\1\2*[ \t]*)$|\Z)",
-    re.DOTALL | re.MULTILINE,
-)
 INLINE_CODE_RE = re.compile(r"(`+)(?:.|\n)*?\1")
+# What fenced_blocks() tells apart where the content of a line starts: a list item, the fence that opens a
+# block (the info string of a backtick fence holds no backtick, so a code span that starts a line opens
+# nothing), a heading or thematic break, and the underline of a heading.
+LIST_ITEM_RE = re.compile(r"(?:[-+*]|(\d{1,9})[.)])(?= |$)")
+FENCE_RE = re.compile(r"(`{3,})[^`]*$|(~{3,}).*$")
+BREAK_RE = re.compile(r"#{1,6}(?: |$)|(?:(?:\* *){3,}|(?:- *){3,}|(?:_ *){3,})$")
+UNDERLINE_RE = re.compile(r"(?:=+|-+) *$")
+QUOTE = -1
 # Every character str.splitlines() ends a line at stays, so the lines of a blanked text keep their numbers.
 NOT_A_LINE_BREAK_RE = re.compile(r"[^\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
@@ -146,6 +147,118 @@ def read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def fenced_blocks(lines: list[str]) -> list[tuple[int, int, bool, bool]]:
+    """Each fenced code block as (first line, last line, closed, nested), found the way Markdown finds it.
+
+    A fence is read from where the list item or block quote around it starts its content. It may follow
+    their markers on the same line, and four columns further in it is plain text. A block that meets no
+    closing fence is not `closed`: it ends where the list item or block quote around it ends, or with
+    the text. `nested` tells a block inside one of them from a block that stands free. HTML and tables
+    are read as text, so a fence inside an HTML comment still opens a block.
+    """
+    def text_from(line: str, column: int) -> int:
+        return len(line) - len(line[column:].lstrip(" "))
+
+    blocks: list[tuple[int, int, bool, bool]] = []
+    holders: list[int] = []  # the open block quotes (QUOTE) and list items (the column their content starts at)
+    paragraph = False        # the innermost of them ends in an open paragraph, which the next line may continue
+    bare = False             # the innermost is a list item that holds nothing yet
+    fence = None             # the open block: (first line, fence character, fence length, holders around it)
+    last = 0                 # its last line that is not blank
+    for index, raw in enumerate(lines):
+        line = raw.removesuffix("\r").expandtabs(4)
+        column = depth = 0   # how many holders this line continues, and where the innermost starts its content
+        for holder in holders:
+            start = text_from(line, column)
+            if holder == QUOTE:
+                if start == len(line) or start - column > 3 or line[start] != ">":
+                    break
+                column = start + (2 if line[start + 1 : start + 2] == " " else 1)
+            elif start < min(holder, len(line)):  # a blank line stays in a list item
+                break
+            else:
+                column = holder
+            depth += 1
+        start = text_from(line, column)
+        blank = start == len(line)
+        if fence:
+            if depth == fence[3]:
+                text = line[start:].rstrip(" ")
+                if text:
+                    last = index
+                    if start - column < 4 and len(text) >= fence[2] and set(text) == {fence[1]}:
+                        blocks.append((fence[0], index, True, depth > 0))
+                        fence = None
+                continue
+            blocks.append((fence[0], last, False, True))  # what held the block has ended, and the block with it
+            fence = None
+        if blank:
+            del holders[depth - (bare and depth == len(holders)) :]  # a bare item ends at the blank line under it
+            paragraph = bare = False
+            continue
+        opened = bare = False  # this line has opened a holder of its own
+        while True:
+            rest = line[start:]
+            if start - column > 3:
+                kind = "more" if paragraph and not opened else "code"
+                break
+            if rest.startswith(">"):
+                del holders[depth:]
+                holders.append(QUOTE)
+                depth += 1
+                opened = True
+                column = start + (2 if rest[1:2] == " " else 1)
+                start = text_from(line, column)
+                if start == len(line):
+                    kind = "empty"
+                    break
+                continue
+            opener = FENCE_RE.match(rest)
+            if opener:
+                kind = "fence"
+                break
+            # The line continues every holder and meets the open paragraph: only some blocks start there.
+            meets = paragraph and depth == len(holders) and not opened
+            if meets and UNDERLINE_RE.match(rest) or BREAK_RE.match(rest):
+                kind = "break"
+                break
+            marker = LIST_ITEM_RE.match(rest)
+            after = rest[marker.end() :] if marker else ""
+            # An item with nothing in it, or numbered other than 1, does not start in the middle of a paragraph.
+            if not marker or meets and (not after.strip(" ") or int(marker.group(1) or 1) != 1):
+                kind = "more" if paragraph and not opened else "text"
+                break
+            del holders[depth:]
+            depth += 1
+            opened = True
+            spaces = len(after) - len(after.lstrip(" "))
+            if spaces == len(after):
+                holders.append(start + marker.end() + 1)
+                bare = True
+                kind = "empty"
+                break
+            column = start + marker.end() + (spaces if spaces < 5 else 1)
+            holders.append(column)
+            start += marker.end() + spaces
+        if kind == "more":
+            continue  # the paragraph goes on, and whatever is open stays open
+        del holders[depth:]
+        paragraph = kind == "text"
+        if kind == "fence":
+            fence = (index, rest[0], len(opener.group(1) or opener.group(2)), depth)
+            last = index
+    if fence:
+        blocks.append((fence[0], last, False, fence[3] > 0))
+    return blocks
+
+
+def blank_fenced(text: str, blank: Callable[[str], str]) -> str:
+    lines = text.split("\n")
+    for first, last, _, _ in fenced_blocks(lines):
+        lines[first : last + 1] = map(blank, lines[first : last + 1])
+    return "\n".join(lines)
+
+
 def strip_code(text: str) -> str:
     """Blank out fenced blocks and inline code spans.
 
@@ -154,10 +267,7 @@ def strip_code(text: str) -> str:
     Spans are replaced with blank lines rather than removed so that any
     line-based reporting keeps its original line numbers.
     """
-    def blank(match: re.Match[str]) -> str:
-        return "\n" * match.group(0).count("\n")
-
-    return INLINE_CODE_RE.sub(blank, FENCED_CODE_RE.sub(blank, text))
+    return INLINE_CODE_RE.sub(lambda match: "\n" * match.group(0).count("\n"), blank_fenced(text, lambda line: ""))
 
 
 def mask_fenced(text: str) -> str:
@@ -167,7 +277,7 @@ def mask_fenced(text: str) -> str:
     of the record. Checks and commands find a record's structure in this view, and
     a command then edits the original text at the same position.
     """
-    return FENCED_CODE_RE.sub(lambda match: NOT_A_LINE_BREAK_RE.sub(" ", match.group(0)), text)
+    return blank_fenced(text, lambda line: NOT_A_LINE_BREAK_RE.sub(" ", line))
 
 
 def relative(root: Path, path: Path) -> Path:
