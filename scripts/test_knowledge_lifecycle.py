@@ -485,6 +485,33 @@ class LifecycleTests(unittest.TestCase):
             "--owned-path", "src/ready", "--depends-on", finished.stem, "--json").stdout)
         self.assertEqual(created["status"], "active")
 
+    def test_helpers_keep_a_valid_route_and_never_drop_its_notes(self):
+        path = self.make_work(close=False)
+        route = archive.route_path(self.root, path)
+        route.write_text(route.read_text() + "\nRelease window confirmed with the owner.\n")
+        annotated = route.read_bytes()
+        self.call("workflow_task.py", "checkpoint", path.stem, "--completed-step", "slice one",
+                  "--validation", "unit tests pass", "--next-action", "start slice two")
+        self.assertIn("- Last completed step: slice one", path.read_text())
+        for arguments in (("reindex", "--dry-run"), ("reindex",)):
+            self.call("workflow_archive.py", *arguments)
+        self.assertEqual(route.read_bytes(), annotated)
+        self.assertIn(f"WARN: {route.relative_to(self.root)}: open-work route holds notes beyond routing", self.check()[1])
+        self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
+        before = path.read_bytes()
+        self.assertIn("holds notes beyond routing", self.close(path, expected=1).stderr)
+        with self.assertRaisesRegex(archive.ArchiveError, "holds notes beyond routing"):
+            archive.write_artifact(self.root, path, task.set_frontmatter_field(path.read_text(), "branch", "task/renamed"))
+        self.assertEqual((path.read_bytes(), route.read_bytes()), (before, annotated))
+        path.write_text(path.read_text().replace("status: active", "status: done"))
+        for arguments in (("reindex", "--dry-run"), ("reindex",)):
+            self.assertIn("holds notes beyond routing", self.call("workflow_archive.py", *arguments, expected=1).stderr)
+        self.assertEqual(route.read_bytes(), annotated)
+        path.write_bytes(before)
+        route.write_text(archive.route_text(path, path.read_text()))
+        self.close(path)
+        self.assertFalse(route.exists())
+
     def test_close_refuses_work_whose_dependency_is_not_done(self):
         prerequisite = self.make_work("prerequisite", close=False)
         self.git("switch", "-c", "task/dependent")

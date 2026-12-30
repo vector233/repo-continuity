@@ -16,7 +16,7 @@ from pathlib import Path
 
 from workflow_archive import (ARCHIVE_ROOT, ArchiveError, archive_reference,
                               open_artifacts, reopened_archive_conflict, route_matches,
-                              route_path, safe_path, scoped_artifacts,
+                              route_notes, route_path, safe_path, scoped_artifacts,
                               snapshot_field_conflict, validate_terminal_evidence)
 
 
@@ -697,8 +697,13 @@ def check_lifecycle(root: Path, findings: list[Finding], full: bool = False) -> 
         is_open = field_value(text, "status") in {"backlog", "active", "blocked", "review"}
         if is_open != (path in routes):
             add(findings, "ERROR", "open-work route disagrees with source; review reindex --dry-run", relative(root, path))
-        if path in routes and not route_matches(path, text, read_text(route_path(root, path))):
-            add(findings, "ERROR", "stale work routing hint; update the route with its source", relative(root, path))
+        if path in routes:
+            route = route_path(root, path)
+            pointer = read_text(route)
+            if not route_matches(path, text, pointer):
+                add(findings, "ERROR", "stale work routing hint; update the route with its source", relative(root, path))
+            if route_notes(pointer):
+                add(findings, "WARN", "open-work route holds notes beyond routing; move them into the source record", relative(root, route))
     for path in markdown_files(root, full):
         if path.is_relative_to(root / ARCHIVE_ROOT):
             continue

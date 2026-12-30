@@ -16,7 +16,7 @@ python3 "$SKILL_ROOT/scripts/workflow_archive.py" reindex --root <repo-root>
 python3 "$SKILL_ROOT/scripts/workflow_doctor.py" --root <repo-root> --full --strict
 ```
 
-Reindex reads every stable record, keeps only routes for `backlog`, `active`, `blocked`, and `review`, and never archives or edits the source bodies. Coordinate this maintenance serially with writers. Manually creating the same small Markdown routes is equivalent.
+Reindex reads every stable record, keeps only routes for `backlog`, `active`, `blocked`, and `review`, and never archives or edits the source bodies. Like every helper, it leaves a route that still points at its source untouched and refuses to replace or remove a route that holds notes beyond routing; the doctor warns about such a route so the notes can move into the source record. Coordinate this maintenance serially with writers. Manually creating the same small Markdown routes is equivalent.
 
 ## Archive And Restore
 

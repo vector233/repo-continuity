@@ -24,6 +24,9 @@ ARCHIVED_FIELDS = ("work_id", "initiative_id", "external_parent", "status", "rou
 RESTORE_REPLACES = ("Restore replaces the whole file with the snapshot: if only {changed} changed, set it back and "
                     "restore first; if the file now holds content to keep, remove its archive fields and link "
                     "the snapshot as history")
+ROUTE_LINE_RE = re.compile(
+    r"# \S+|Branch hint: `[^`]*`|Source: \[\[work/[^\]]+\]\]|Routing only; read the source for authoritative state\."
+)
 ROUTE_README = "# Open Work Routes\n\nRouting status: ready\n\nEach `*.ref.md` points to one open WORK or Initiative. Status and task state remain in the stable source. See [[knowledge-lifecycle]].\n"
 
 
@@ -70,6 +73,32 @@ def route_matches(source: Path, text: str, pointer: str) -> bool:
     branch = field_value(text, "branch") or "coordination"
     return (f"Branch hint: `{branch}`" in pointer.splitlines()
             and f"Source: [[work/{source.stem}]]" in pointer.splitlines())
+
+
+def route_notes(pointer: str) -> list[str]:
+    """Lines a route holds beyond routing. Task state belongs in the source record."""
+    return [line for line in map(str.strip, pointer.splitlines()) if line and not ROUTE_LINE_RE.fullmatch(line)]
+
+
+def keep_route_notes(route: Path) -> None:
+    if route.is_file() and route_notes(route.read_text()):
+        raise ArchiveError(f"{route.name} holds notes beyond routing; move them into the source record "
+                           "before the route is replaced or removed")
+
+
+def route_change(root: Path, source: Path, text: str) -> dict[Path, bytes | None]:
+    """Plan a source's route. One that still routes it stays as it is, and notes are never dropped."""
+    from workflow_doctor import field_value
+
+    route = route_path(root, source)
+    if field_value(text, "status") in OPEN_STATES:
+        if route.is_file() and route_matches(source, text, route.read_text()):
+            return {}
+        desired: bytes | None = route_text(source, text).encode()
+    else:
+        desired = None
+    keep_route_notes(route)
+    return {route: desired}
 
 
 def routing_ready(readme: Path) -> bool:
@@ -162,14 +191,10 @@ def apply_changes(root: Path, changes: dict[Path, bytes | None], dry_run: bool) 
 
 
 def write_artifact(root: Path, source: Path, text: str) -> None:
-    from workflow_doctor import field_value
-
     readme = safe_path(root, ACTIVE_ROOT / "README.md")
     if not routing_ready(readme):
         raise ArchiveError("open-work routing is missing; review workflow_archive.py reindex --dry-run before updating work")
-    route = route_path(root, source)
-    pointer = route_text(source, text).encode() if field_value(text, "status") in OPEN_STATES else None
-    apply_changes(root, {source: text.encode(), route: pointer}, False)
+    apply_changes(root, {source: text.encode(), **route_change(root, source, text)}, False)
 
 
 def archive_target(root: Path, value: str) -> Path:
@@ -383,9 +408,8 @@ def reindex_plan(root: Path) -> dict[Path, bytes | None]:
         if status in OPEN_STATES:
             if field_value(text, "archive_ref"):
                 raise ArchiveError(f"restore archived content before reopening: {source.name}")
-            pointer = route_path(root, source)
-            desired.add(pointer)
-            changes[pointer] = route_text(source, text).encode()
+            desired.add(route_path(root, source))
+            changes.update(route_change(root, source, text))
     if directory.is_dir():
         for path in directory.iterdir():
             if path.name == "README.md":
@@ -393,6 +417,7 @@ def reindex_plan(root: Path) -> dict[Path, bytes | None]:
             if not path.name.endswith(".ref.md") or not ARTIFACT_ID.fullmatch(path.name.removesuffix(".ref.md")):
                 raise ArchiveError(f"unexpected route file; preserve and resolve manually: {path.name}")
             if path not in desired:
+                keep_route_notes(path)
                 changes[path] = None
     # Publish readiness last, after all routes have been written successfully.
     changes[readme] = readme_text.encode()
