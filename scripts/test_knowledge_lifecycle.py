@@ -629,6 +629,29 @@ class LifecycleTests(unittest.TestCase):
         self.close(path)
         self.assertFalse(route.exists())
 
+    def test_archive_refuses_to_remove_a_route_that_holds_notes(self):
+        path = self.make_work()
+        route = archive.route_path(self.root, path)
+        route.write_text(archive.route_text(path, path.read_text()) + "\nRelease window confirmed with the owner.\n")
+        before = (path.read_bytes(), route.read_bytes())
+        for arguments in (("--dry-run",), ()):
+            self.assertIn("holds notes beyond routing", self.archive(path, *arguments, expected=1).stderr)
+        self.assertEqual((path.read_bytes(), route.read_bytes()), before)
+        self.assertFalse((self.root / archive.ARCHIVE_ROOT / "work" / path.stem).exists())
+        route.write_text(archive.route_text(path, path.read_text()))
+        self.archive(path)
+        self.assertFalse(route.exists())
+
+    def test_reindex_rebuilds_a_route_with_conflicting_routing_lines(self):
+        path = self.make_work(close=False)
+        route = archive.route_path(self.root, path)
+        canonical = route.read_text()
+        route.write_text(canonical + "\nSource: [[work/WORK-20260101000000-gone]]\n\nBranch hint: `task/old`\n")
+        self.assertEqual(self.check(full=True)[0], 1)
+        self.call("workflow_archive.py", "reindex")
+        self.assertEqual(route.read_text(), canonical)
+        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
+
     def test_close_refuses_work_whose_dependency_is_not_done(self):
         prerequisite = self.make_work("prerequisite", close=False)
         self.git("switch", "-c", "task/dependent")

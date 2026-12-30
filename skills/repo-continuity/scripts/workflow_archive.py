@@ -68,11 +68,13 @@ def route_text(source: Path, text: str) -> str:
 
 
 def route_matches(source: Path, text: str, pointer: str) -> bool:
+    """A route routes its source through exactly one Branch hint and one Source line, both current."""
     from workflow_doctor import field_value
 
     branch = field_value(text, "branch") or "coordination"
-    return (f"Branch hint: `{branch}`" in pointer.splitlines()
-            and f"Source: [[work/{source.stem}]]" in pointer.splitlines())
+    lines = [line.strip() for line in pointer.splitlines()]
+    return ([line for line in lines if line.startswith("Branch hint:")] == [f"Branch hint: `{branch}`"]
+            and [line for line in lines if line.startswith("Source:")] == [f"Source: [[work/{source.stem}]]"])
 
 
 def route_notes(pointer: str) -> list[str]:
@@ -347,7 +349,7 @@ def archive_plan(root: Path, source: Path, summary: str, reason: str) -> dict[Pa
                     child_text = child.read_text()
                     if field_value(child_text, "initiative_id") == source.stem and field_value(child_text, "status") not in TERMINAL_STATES:
                         raise ArchiveError("an Initiative with open children cannot be archived")
-    elif status not in {"superseded", "deprecated", "retired"}:
+    elif status not in RETIRED_STATES:
         raise ArchiveError("knowledge must be superseded, deprecated, or retired after useful facts are promoted")
     digest = hashlib.sha256(original).hexdigest()
     relative = source.relative_to(root / "zettelkasten").with_suffix("")
@@ -378,7 +380,9 @@ def archive_plan(root: Path, source: Path, summary: str, reason: str) -> dict[Pa
         body += f"\n{heading}\n\nSee the historical evidence linked above.\n"
     changes: dict[Path, bytes | None] = {snapshot: original, source: (header + body).encode()}
     if is_work:
-        changes[route_path(root, source)] = None
+        route = route_path(root, source)
+        keep_route_notes(route)
+        changes[route] = None
     return changes
 
 
