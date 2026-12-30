@@ -256,13 +256,15 @@ def experience_row(candidate: str, shape: str, decision: str, destination: str, 
     ) + " |"
 
 
+def is_placeholder(cells: list[str]) -> bool:
+    """The template's empty row. A pending row that already holds a destination or evidence is work in progress."""
+    return not cells[0] and cells[2].lower() == "pending" and not cells[3] and not cells[4]
+
+
 def replace_or_append_experience_row(text: str, *values: str) -> str:
     lines = text.splitlines()
     rows = experience_rows(text)
-    placeholder = next(
-        ((index, cells) for index, cells in rows if not cells[0] and cells[2].lower() == "pending"),
-        None,
-    )
+    placeholder = next(((index, cells) for index, cells in rows if is_placeholder(cells)), None)
     if placeholder is not None:
         index, cells = placeholder
         lines[index] = experience_row(*values, extra=cells[5:])
@@ -520,8 +522,7 @@ def command_learn_none(args: argparse.Namespace) -> int:
     root = repository_root(args.root)
     path = require_work(root, args.work_id)
     text = path.read_text(encoding="utf-8")
-    substantive = [cells for _, cells in experience_rows(text) if cells[0]]
-    if substantive:
+    if any(not is_placeholder(cells) for _, cells in experience_rows(text)):
         raise WorkflowTaskError("cannot record no reusable lesson after candidates exist")
     reason = single_line(args.reason)
     if not reason:

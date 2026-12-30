@@ -836,6 +836,26 @@ class LifecycleTests(unittest.TestCase):
         self.close(path)
         self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
 
+    def test_a_pending_row_that_already_holds_evidence_is_never_overwritten(self):
+        path = self.make_work(close=False)
+        text = path.read_text()
+        placeholder = next(line for line in text.splitlines() if line.endswith("| pending |  |  |"))
+        self.assertEqual((text.count(placeholder + "\n"), text.count("## Context Checkpoint\n")), (1, 1))
+        started = "|  | runbook | pending | docs/rollback.md | Save the trace before rollback |"
+        later = ("## Experience Candidates — 2026-09-06\n\n"
+                 "| Candidate | Reuse shape | Decision | Destination | Evidence |\n|---|---|---|---|---|\n"
+                 + started + "\n\n")
+        path.write_text(text.replace(placeholder + "\n", "").replace(
+            "## Context Checkpoint\n", later + "## Context Checkpoint\n"))
+        before = path.read_bytes()
+        result = self.call("workflow_task.py", "learn-none", path.stem,
+                           "--reason", "No additional reusable lesson", expected=1)
+        self.assertIn("after candidates exist", result.stderr)
+        self.assertEqual(path.read_bytes(), before)
+        self.call("workflow_task.py", "learn-add", path.stem, "--candidate", "Budget the retries",
+                  "--shape", "fact", "--evidence", "reviewed")
+        self.assertIn(started + "\n| Budget the retries | fact | pending |  | Evidence: reviewed |\n", path.read_text())
+
     def test_learning_commands_keep_the_columns_a_record_adds_to_its_table(self):
         path = self.make_work(close=False)
         text = path.read_text()
