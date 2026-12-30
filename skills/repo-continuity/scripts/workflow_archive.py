@@ -25,9 +25,10 @@ ARCHIVED_FIELDS = ("work_id", "initiative_id", "external_parent", "status", "rou
 RESTORE_REPLACES = ("Restore replaces the whole file with the snapshot: if only {changed} changed, set it back and "
                     "restore first; if the file now holds content to keep, remove its archive fields and link "
                     "the snapshot as history")
-# A Source line is routing only when it is the bare link; an alias or anything after it is a note.
+# A Source line is routing only when it is the bare link, with or without the file suffix; an alias or
+# anything after the link is a note.
 ROUTE_LINE_RE = re.compile(
-    rf"# \S+|Branch hint: `[^`]*`|Source: \[\[work/{ARTIFACT_ID_PATTERN}\]\]"
+    rf"# \S+|Branch hint: `[^`]*`|Source: \[\[work/{ARTIFACT_ID_PATTERN}(?:\.md)?\]\]"
     r"|Routing only; read the source for authoritative state\."
 )
 ROUTE_README = "# Open Work Routes\n\nRouting status: ready\n\nEach `*.ref.md` points to one open WORK or Initiative. Status and task state remain in the stable source. See [[knowledge-lifecycle]].\n"

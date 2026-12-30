@@ -684,6 +684,19 @@ class LifecycleTests(unittest.TestCase):
                 self.assertIn("holds notes beyond routing", result.stderr)
                 self.assertEqual((path.read_bytes(), route.read_text()), (before, annotated))
 
+    def test_reindex_rebuilds_a_route_whose_source_link_keeps_the_file_suffix(self):
+        path = self.make_work(close=False)
+        route = archive.route_path(self.root, path)
+        canonical = route.read_text()
+        bare = f"[[work/{path.stem}]]"
+        self.assertEqual(canonical.count(bare), 1)
+        route.write_text(canonical.replace(bare, f"[[work/{path.stem}.md]]"))
+        code, output = self.check(full=True)
+        self.assertEqual((code, [line for line in output.splitlines() if line.startswith(("ERROR", "WARN"))]), (1, [
+            f"ERROR: {path.relative_to(self.root)}: stale work routing hint; update the route with its source"]))
+        self.call("workflow_archive.py", "reindex")
+        self.assertEqual(route.read_text(), canonical)
+
     def test_reindex_rebuilds_a_route_with_conflicting_routing_lines(self):
         finished = self.make_work("finished")
         path = self.make_work("current", close=False)
