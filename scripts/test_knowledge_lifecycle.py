@@ -549,6 +549,12 @@ class LifecycleTests(unittest.TestCase):
                 "ERROR: project-skills/release-notes/SKILL.md: project Skill index row links another file: "
                 "../modules/billing/skills/reconcile/SKILL.md",
                 "ERROR: project-skills/INDEX.md: invalid project Skill status 'draft'"])
+        # A row that reaches a local Skill under another name is still checked as a row.
+        index.write_text(original.replace(empty, local_row + local_row.replace("[release-notes]", "[notes]").replace(
+            "Draft release notes", "Summarise a release").replace("| active |", "| draft |").rstrip("\n")))
+        code, output = self.check()
+        self.assertEqual((code, [line for line in output.splitlines() if line.startswith(("ERROR", "WARN"))]),
+                         (1, ["ERROR: project-skills/INDEX.md: invalid project Skill status 'draft'"]))
         linked.unlink()
         code, output = rows("active", today)
         self.assertEqual(code, 1)

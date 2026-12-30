@@ -899,14 +899,13 @@ def check_project_skills(root: Path, findings: list[Finding]) -> None:
         if (directory / "README.md").exists():
             add(findings, "WARN", "project Skill should not include an auxiliary README.md", relative(root, directory / "README.md"))
     # A row may link a Skill kept beside the code it serves. Its own format is that location's concern.
-    local_skills = {directory.resolve() for directory in skill_dirs}
     for row in rows:
         skill_file = linked_file(row)
         if skill_file is None:
             continue
         if not skill_file.is_file():
             add(findings, "ERROR", f"project Skill index links a missing file: {row['target']}", relative(root, index_path))
-        elif skill_file.resolve().parent not in local_skills and id(row) not in checked:
+        elif id(row) not in checked:
             check_row(row, relative(root, skill_file))
 
 
