@@ -282,6 +282,16 @@ def replace_or_append_experience_row(text: str, row: str) -> str:
     return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
 
 
+def invalid_experience_decisions(rows: list[tuple[int, list[str]]]) -> list[str]:
+    valid = {"pending", *EXPERIENCE_DECISIONS}
+    return [cells[2] for _, cells in rows if cells[2].strip().lower() not in valid]
+
+
+def invalid_decision_message(invalid: list[str]) -> str:
+    return ("invalid experience decision " + ", ".join(repr(value) for value in invalid)
+            + "; use " + ", ".join(EXPERIENCE_DECISIONS))
+
+
 def destination_paths(value: str) -> list[str]:
     raw_paths = [item.strip() for item in value.split(";") if item.strip()]
     if not raw_paths:
@@ -616,25 +626,30 @@ def command_learn_status(args: argparse.Namespace) -> int:
         for _, cells in rows
     ]
     pending = [item for item in candidates if item["decision"].lower() == "pending"]
+    invalid = invalid_experience_decisions(rows)
+    complete = not pending and not invalid
     payload = {
         "work_id": args.work_id,
         "path": str(path.relative_to(root)),
-        "complete": not pending,
+        "complete": complete,
         "pending": len(pending),
+        "invalid_decisions": invalid,
         "candidates": candidates,
     }
     if args.json:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
         print(f"work_id: {args.work_id}")
-        print(f"complete: {'yes' if not pending else 'no'}")
+        print(f"complete: {'yes' if complete else 'no'}")
         print(f"pending: {len(pending)}")
+        if invalid:
+            print(invalid_decision_message(invalid))
         for item in candidates:
             print(
                 f"candidate: {item['candidate']} | shape={item['shape']} | "
                 f"decision={item['decision']} | destination={item['destination'] or '-'}"
             )
-    return 1 if args.require_complete and pending else 0
+    return 1 if args.require_complete and not complete else 0
 
 
 def command_close(args: argparse.Namespace) -> int:
@@ -652,6 +667,10 @@ def command_close(args: argparse.Namespace) -> int:
     text = path.read_text(encoding="utf-8")
     if has_pending_experience_decision(text):
         raise WorkflowTaskError("experience candidates still contain a pending decision")
+    if "## Experience Candidates" in text.splitlines():
+        invalid = invalid_experience_decisions(experience_rows(text))
+        if invalid:
+            raise WorkflowTaskError(invalid_decision_message(invalid))
     if frontmatter_field(text, "route") == "governed" and has_pending_governed_gate(text):
         raise WorkflowTaskError("governed gates still contain a pending gate")
     if has_unchecked_acceptance(text):

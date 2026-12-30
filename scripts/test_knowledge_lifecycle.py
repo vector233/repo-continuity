@@ -429,6 +429,22 @@ class LifecycleTests(unittest.TestCase):
         self.close(path)
         self.assertFalse(archive.route_path(self.root, path).exists())
 
+    def test_invalid_learning_decision_is_not_a_completed_learning_check(self):
+        self.assertEqual(doctor.EXPERIENCE_DECISIONS, {"pending", *task.EXPERIENCE_DECISIONS})
+        path = self.make_work(close=False)
+        self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
+        self.call("workflow_task.py", "learn-status", path.stem, "--require-complete")
+        path.write_text(path.read_text().replace("| not-promoted |", "| not promoted |"))
+        result = self.call("workflow_task.py", "learn-status", path.stem, "--require-complete", expected=1)
+        self.assertIn("invalid experience decision 'not promoted'; use promoted, updated, no-op, not-promoted", result.stdout)
+        reported = json.loads(self.call("workflow_task.py", "learn-status", path.stem, "--json").stdout)
+        self.assertFalse(reported["complete"])
+        self.assertEqual(reported["invalid_decisions"], ["not promoted"])
+        before = path.read_bytes()
+        self.assertIn("invalid experience decision", self.close(path, expected=1).stderr)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertTrue(archive.route_path(self.root, path).is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
