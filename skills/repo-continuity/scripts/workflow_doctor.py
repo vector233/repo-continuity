@@ -422,6 +422,11 @@ def find_heading(text: str, heading: str) -> re.Match[str] | None:
     return heading_re(heading).search(mask_fenced(text))
 
 
+def quoted_only(text: str, heading: str) -> str:
+    """What a missing-heading message ends with when the heading can be seen in the file, but only in a quote."""
+    return ": it appears only inside a fenced code block" if heading_re(heading).search(text) else ""
+
+
 def section_bounds(text: str, heading: str) -> tuple[int, int] | None:
     """Where a section's body starts and ends: from its heading to the record's next level-2 heading."""
     masked = mask_fenced(text)
@@ -452,8 +457,7 @@ def report_heading(
     """
     match = find_heading(text, section)
     if match is None:
-        quoted = ": it appears only inside a fenced code block" if heading_re(section).search(text) else ""
-        add(findings, "ERROR", f"{subject} is missing {section}{quoted}", rel_path)
+        add(findings, "ERROR", f"{subject} is missing {section}{quoted_only(text, section)}", rel_path)
         return
     expected = section.strip().removeprefix("##").strip()
     if match.group("title") != expected:

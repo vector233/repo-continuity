@@ -14,7 +14,8 @@ from pathlib import Path
 from workflow_archive import (ArchiveError, has_unchecked_acceptance, learning_check_complete,
                               safe_path, write_artifact)
 from workflow_doctor import (FENCED_CODE_RE, experience_table_rows, field_list, find_heading,
-                             has_pending_experience_decision, has_pending_governed_gate, mask_fenced, section_bounds)
+                             has_pending_experience_decision, has_pending_governed_gate, mask_fenced, quoted_only,
+                             section_bounds)
 
 
 SAFE_SLUG_RE = re.compile(r"[^a-z0-9-]+")
@@ -156,10 +157,14 @@ def frontmatter_field(text: str, field: str) -> str | None:
     return value or None
 
 
+def missing_section(text: str, section: str) -> WorkflowTaskError:
+    return WorkflowTaskError(f"WORK file is missing ## {section}{quoted_only(text, section)}")
+
+
 def section_span(text: str, section: str) -> tuple[int, int]:
     bounds = section_bounds(text, section)
     if bounds is None:
-        raise WorkflowTaskError(f"WORK file is missing ## {section}")
+        raise missing_section(text, section)
     return bounds
 
 
@@ -211,6 +216,10 @@ def set_section_bullet(text: str, section: str, label: str, value: str, *,
         body = body[: match.start()] + replacement + body[match.end() :]
     elif add_missing:
         body = append_bullet(body, replacement)
+        if find_bullet(body, label, continued=continued) is None:
+            # After the last bullet lies a block that never closes, and a label written there is never read back.
+            raise WorkflowTaskError(f"## {section} holds a fenced code block that is never closed; "
+                                    f"close it before '- {label}:' is added")
     else:
         raise WorkflowTaskError(f"## {section} is missing '- {label}:'")
     return text[:start] + body + text[end:]
@@ -252,7 +261,7 @@ def markdown_cell(value: str) -> str:
 def experience_rows(text: str) -> list[tuple[int, list[str]]]:
     """Candidate rows with their line numbers, as the doctor and archive read them."""
     if find_heading(text, "Experience Candidates") is None:
-        raise WorkflowTaskError("WORK file is missing ## Experience Candidates")
+        raise missing_section(text, "Experience Candidates")
     return experience_table_rows(text)
 
 
@@ -675,7 +684,7 @@ def command_close(args: argparse.Namespace) -> int:
     if not learning_check_complete(text):
         raise WorkflowTaskError(LEARNING_CHECK_INCOMPLETE)
     if find_heading(text, "Goal And Acceptance") is None:
-        raise WorkflowTaskError("WORK file is missing ## Goal And Acceptance")
+        raise missing_section(text, "Goal And Acceptance")
     if has_unchecked_acceptance(text):
         raise WorkflowTaskError("acceptance criteria are still unchecked; resolve each one before closing")
     waiting = unfinished_dependencies(root, field_list(text, "depends_on"))

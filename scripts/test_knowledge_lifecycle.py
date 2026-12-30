@@ -566,9 +566,10 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn("project Skill index links a missing file: ../modules/billing/skills/reconcile/SKILL.md", output)
         self.assertNotIn("release-notes", output)
 
-    def checkpoint(self, path, *args):
+    def checkpoint(self, path, *args, expected=0):
         return self.call("workflow_task.py", "checkpoint", path.stem, "--completed-step", "slice one",
-                         "--validation", r"tests pass in C:\new\1", "--next-action", "start slice two", *args)
+                         "--validation", r"tests pass in C:\new\1", "--next-action", "start slice two", *args,
+                         expected=expected)
 
     def test_checkpoint_updates_a_record_that_keeps_its_own_labels(self):
         path = self.make_work(close=False)
@@ -946,7 +947,7 @@ class LifecycleTests(unittest.TestCase):
         before = path.read_bytes()
         result = self.call("workflow_task.py", "learn-add", path.stem, "--candidate", "Record the clock source",
                            "--shape", "fact", "--evidence", "third review", expected=1)
-        self.assertIn("missing ## Experience Candidates", result.stderr)
+        self.assertIn("missing ## Experience Candidates: it appears only inside a fenced code block", result.stderr)
         self.assertEqual(path.read_bytes(), before)
 
     def test_quoted_acceptance_and_gates_do_not_stand_in_for_the_record(self):
@@ -1001,6 +1002,39 @@ class LifecycleTests(unittest.TestCase):
             self.assertIn("- Next allowed action: start slice two\n" + kept + f"- Commit: {commit}\n\n" + quoted,
                           path.read_text())
         self.assertEqual(self.check()[0], 0, self.check()[1])
+
+    def test_a_block_that_never_closes_is_not_written_into(self):
+        path = self.make_work(close=False)
+        self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
+        text = path.read_text()
+        last = "- Next allowed action:\n"
+        self.assertEqual((text.count("- Validation:\n"), text.count(last)), (1, 1))
+        # A handoff note pastes raw output and never closes its block, so the rest of the file reads as code.
+        opened = "- Handoff note: as received\n  ```text\n  raw output\n"
+        path.write_text(text.replace("- Validation:\n", "").replace(last, last + opened))
+        before = path.read_bytes()
+        # The only place for the label the record lacks is inside that block, where it would never be read back.
+        result = self.checkpoint(path, expected=1)
+        self.assertIn("## Context Checkpoint holds a fenced code block that is never closed", result.stderr)
+        self.assertIn("'- Validation:'", result.stderr)
+        self.assertEqual(path.read_bytes(), before)
+        # The closure below is hidden with everything else, and the refusal says where it went.
+        result = self.close(path, expected=1)
+        self.assertIn("missing ## Closure: it appears only inside a fenced code block", result.stderr)
+        self.assertEqual(path.read_bytes(), before)
+        # A block left open below the bullets hides nothing the label needs: it goes in above the block.
+        path.write_text(text.replace("- Validation:\n", "").replace(last, last + "```text\nraw output\n"))
+        self.checkpoint(path)
+        self.assertIn(last.rstrip("\n") + " start slice two\n- Validation: tests pass in C:\\new\\1\n```text\n", path.read_text())
+        # Closing the block is all the record needs.
+        path.write_bytes(before)
+        path.write_text(path.read_text().replace(opened, opened + "  ```\n"))
+        for _ in range(2):
+            self.checkpoint(path)
+        self.assertIn(opened + "  ```\n- Validation: tests pass in C:\\new\\1\n", path.read_text())
+        self.assertEqual(path.read_text().count("- Validation:"), 1)
+        self.close(path)
+        self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
 
     def test_a_pending_row_that_already_holds_evidence_is_never_overwritten(self):
         path = self.make_work(close=False)
