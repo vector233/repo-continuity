@@ -1156,6 +1156,66 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn("- Integration result: Verified fixture\n", doctor.section_body(written, "Closure"))
         self.assertEqual(self.check(full=True)[0], 0, self.check(full=True)[1])
 
+    def test_a_write_that_changes_how_the_lines_after_it_are_read_is_refused(self):
+        path = self.make_work(close=False, route="governed")
+        self.call("workflow_task.py", "learn-none", path.stem, "--reason", "No additional reusable lesson")
+        text = path.read_text()
+        gates = text[text.index("## Governed Gates\n"):text.index("## Context Pack\n")]
+        last = "- Next allowed action:\n"
+        self.assertEqual((gates.count("|  |  |  | pending |\n"), text.count(last), text.count("- Validation:\n"),
+                          text.count("- Last completed step:\n- Commit:\n")), (1, 1, 1, 1))
+        # The gates follow the checkpoint, after an example whose fence is indented like the block under the old
+        # value. Without that block `Example:` would continue the new bullet, the example's fence would lie inside
+        # the bullet and end at `output`, and its closing fence would open a block over the gates.
+        old = "  ~~~log\n  previous result\n  ~~~\n"
+        example = "Example:\n  ~~~text\noutput\n  ~~~\n\n"
+        pending = gates.replace("|  |  |  | pending |", "| Review | owner | trace | pending |") + "~~~text\nnotes\n~~~\n\n"
+        moved = text.replace(gates, "")
+        for record, label in (
+            (moved.replace(last, "- Next allowed action: old\n" + old + example + pending), "Next allowed action"),
+            # The same for a label the record lacks, which goes in after the last bullet and the block under it.
+            (moved.replace("- Validation:\n", "").replace(last, last + "- Handoff note: keep\n" + old + example + pending),
+             "Validation"),
+        ):
+            path.write_text(record)
+            result = self.checkpoint(path, expected=1)
+            self.assertIn(f"setting '- {label}:' in ## Context Checkpoint would change which of the lines after it "
+                          "are read as code", result.stderr)
+            self.assertEqual(path.read_text(), record)
+            self.assertIn("governed gates still contain a pending gate", self.close(path, expected=1).stderr)
+            # After a blank line the example is no part of the bullet, and the gate is still seen once it is written.
+            path.write_text(record.replace(old + example, old + "\n" + example))
+            self.checkpoint(path)
+            self.assertIn("- Validation: tests pass in C:\\new\\1\n", path.read_text())
+            self.assertIn("governed gates still contain a pending gate", self.close(path, expected=1).stderr)
+        # A label that the example quotes is not taken for the record's own.
+        quoted = "Example:\n  ~~~text\n- Commit: quoted\n  ~~~\n"
+        record = text.replace("- Last completed step:\n- Commit:\n",
+                              "- Last completed step: old\n" + old + quoted + "- Commit: abcdef0\n")
+        path.write_text(record)
+        self.assertIn("setting '- Last completed step:'", self.checkpoint(path, "--commit", "abcdef1", expected=1).stderr)
+        self.assertEqual(path.read_text(), record)
+        path.write_text(record.replace(old + quoted, old + "\n" + quoted))
+        self.checkpoint(path, "--commit", "abcdef1")
+        self.assertIn("- Last completed step: slice one\n\n" + quoted + "- Commit: abcdef1\n", path.read_text())
+        # A row written at the margin would end the list item that holds the table, and the example under the
+        # table would no longer be code: its row would be a candidate.
+        header = next(line for line in text.splitlines() if line.startswith("| Candidate |"))
+        section = text[text.index("## Experience Candidates\n"):text.index("## Context Checkpoint\n")]
+        nested = ("## Experience Candidates\n\n- Collected so far:\n  - " + header + "\n    |---|---|---|---|---|\n"
+                  "    | Pin the fixture clock | gotcha | pending |  | Evidence: second review |\n"
+                  "    ~~~md\n    | Budget the retries | rule | pending |  | Evidence: an example |\n    ~~~\n\n")
+        record = text.replace(section, nested)
+        path.write_text(record)
+        for command in (("learn-add", "--candidate", "Record the clock source", "--shape", "fact", "--evidence", "third review"),
+                        ("learn-decide", "--candidate", "Pin the fixture clock", "--decision", "not-promoted",
+                         "--reason", "Covered by the fixture note")):
+            result = self.call("workflow_task.py", command[0], path.stem, *command[1:], expected=1)
+            self.assertIn("writing the row would change which of the lines after it are read as code", result.stderr)
+            self.assertEqual(path.read_text(), record)
+        reported = json.loads(self.call("workflow_task.py", "learn-status", path.stem, "--json").stdout)
+        self.assertEqual([row["candidate"] for row in reported["candidates"]], ["Pin the fixture clock"])
+
     def test_a_table_shown_as_indented_code_is_not_part_of_the_learning_check(self):
         path = self.make_work(close=False)
         text = path.read_text()

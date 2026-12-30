@@ -204,16 +204,28 @@ def section_bullet(text: str, section: str, label: str) -> str | None:
     return "\n".join(body.split("\n")[found[0] : found[1] + 1])[len(f"- {label}:") :].strip()
 
 
-def append_bullet(body: str, bullet: str) -> str:
-    """Add a bullet after the section's last one, or after its prose when it has none."""
+def new_bullet_place(body: str) -> tuple[int, list[str]]:
+    """The line a new bullet goes on and what is written before it: after the section's last bullet, or after
+    its prose and a blank line when it has none."""
     lines = body.split("\n")
     bullets = [index for index, line in enumerate(mask_code(body).split("\n")) if line.startswith("- ")]
     if bullets:
-        lines.insert(bullet_end(body, bullets[-1]) + 1, bullet)
-    else:
-        last = max((index for index, line in enumerate(lines) if line.strip()), default=0)
-        lines[last + 1 : last + 1] = ["", bullet]
-    return "\n".join(lines)
+        return bullet_end(body, bullets[-1]) + 1, []
+    return max((index for index, line in enumerate(lines) if line.strip()), default=0) + 1, [""]
+
+
+def reads_as_before(old: str, new: str, below: int) -> bool:
+    """Whether the last `below` lines, which an edit left as they were, still hold the code blocks they held.
+
+    What an edit writes can change how Markdown reads the lines after it. Text left under a new bullet joins
+    its paragraph, and a fence that stood free below then lies inside the list item and ends somewhere else.
+    """
+    def code(text: str) -> list[tuple[int, int, bool]]:
+        lines = text.split("\n")
+        return [(len(lines) - first, len(lines) - last, closed)
+                for first, last, closed in code_blocks(lines) if last >= len(lines) - below]
+
+    return code(old) == code(new)
 
 
 def set_section_bullet(text: str, section: str, label: str, value: str, *,
@@ -221,25 +233,29 @@ def set_section_bullet(text: str, section: str, label: str, value: str, *,
     """Set a label's line. Indented lines under it stay, as evidence, unless the whole value is replaced."""
     start, end = section_span(text, section)
     body = text[start:end]
-    replacement = f"- {label}: {single_line(value)}"
+    lines = body.split("\n")
+    written = [f"- {label}: {single_line(value)}"]
     found = find_bullet(body, label, continued=continued)
     if found:
-        lines = body.split("\n")
-        lines[found[0] : found[1] + 1] = [replacement]
-        body = "\n".join(lines)
+        first, after = found[0], found[1] + 1
     elif add_missing:
-        lines = body.split("\n")
-        hidden = any(not closed and any(line.startswith(f"- {label}:") for line in lines[first : last + 1])
-                     for first, last, closed in code_blocks(lines))
-        body = append_bullet(body, replacement)
-        if hidden or find_bullet(body, label, continued=continued) is None:
-            # The label may already stand in a block that never closes, where it is not read and a second one would
-            # be added. Or the block follows the last bullet, and a label written after that is never read back.
-            raise WorkflowTaskError(f"## {section} holds a fenced code block that is never closed; "
-                                    f"close it before '- {label}:' is added")
+        first, lead = new_bullet_place(body)
+        after, written = first, lead + written
     else:
         raise WorkflowTaskError(f"## {section} is missing '- {label}:'")
-    return text[:start] + body + text[end:]
+    body = "\n".join(lines[:first] + written + lines[after:])
+    if not found and (find_bullet(body, label, continued=continued) is None or any(
+            not closed and any(line.startswith(f"- {label}:") for line in lines[low : high + 1])
+            for low, high, closed in code_blocks(lines))):
+        # The label may already stand in a block that never closes, where it is not read and a second one would
+        # be added. Or the block follows the last bullet, and a label written after that is never read back.
+        raise WorkflowTaskError(f"## {section} holds a fenced code block that is never closed; "
+                                f"close it before '- {label}:' is added")
+    updated = text[:start] + body + text[end:]
+    if not reads_as_before(text, updated, len(lines) - after + text[end:].count("\n")):
+        raise WorkflowTaskError(f"setting '- {label}:' in ## {section} would change which of the lines after it are "
+                                "read as code; check the fenced blocks and the indentation that follow it")
+    return updated
 
 
 def write_result(payload: dict[str, object], as_json: bool) -> None:
@@ -296,18 +312,26 @@ def is_placeholder(cells: list[str]) -> bool:
     return not cells[0] and cells[2].lower() == "pending" and not cells[3] and not cells[4]
 
 
-def replace_or_append_experience_row(text: str, *values: str) -> str:
+def write_experience_row(text: str, index: int, row: str, *, below: bool = False) -> str:
+    """The text with a table row written over line `index`, or as a new line below it."""
     lines = text.splitlines()
+    lines[index + below : index + 1] = [row]
+    updated = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+    if not reads_as_before(text, updated, len(lines) - index - below - 1 + text.endswith("\n")):
+        raise WorkflowTaskError("writing the row would change which of the lines after it are read as code; "
+                                "check the indentation of the table and what follows it")
+    return updated
+
+
+def replace_or_append_experience_row(text: str, *values: str) -> str:
     rows = experience_rows(text)
     placeholder = next(((index, cells) for index, cells in rows if is_placeholder(cells)), None)
     if placeholder is not None:
         index, cells = placeholder
-        lines[index] = experience_row(*values, extra=cells[5:])
-    elif rows:
-        lines.insert(rows[-1][0] + 1, experience_row(*values))
-    else:
-        raise WorkflowTaskError("Experience Candidates table is missing its writable row")
-    return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+        return write_experience_row(text, index, experience_row(*values, extra=cells[5:]))
+    if rows:
+        return write_experience_row(text, rows[-1][0], experience_row(*values), below=True)
+    raise WorkflowTaskError("Experience Candidates table is missing its writable row")
 
 
 def invalid_experience_decisions(rows: list[list[str]]) -> list[str]:
@@ -617,10 +641,8 @@ def command_learn_decide(args: argparse.Namespace) -> int:
             )
     previous = cells[4]
     outcome = f"{previous}; Outcome: {reason}" if previous else reason
-    lines = text.splitlines()
-    lines[index] = experience_row(candidate, cells[1], args.decision, destination, outcome, cells[5:])
-    updated = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
-    write_artifact(root, path, updated)
+    write_artifact(root, path, write_experience_row(
+        text, index, experience_row(candidate, cells[1], args.decision, destination, outcome, cells[5:])))
     write_result(
         {
             "work_id": args.work_id,
