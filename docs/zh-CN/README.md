@@ -19,7 +19,9 @@ Repo Continuity 让仓库成为所有 Agent 共享的可信上下文：
 
 ## 快速开始
 
-以下命令固定到当前版本 `v4.5.1`。已经初始化的项目不会被自动修改，需要升级时使用三方协调流程采用新版改进。
+可选的工作流辅助脚本需要 **Python 3.10 或更高版本**。仅使用 Markdown 和 Git 即可完成核心工作流。
+
+以下命令固定到当前版本 `v4.5.2`。已经初始化的项目不会被自动修改，需要升级时使用三方协调流程采用新版改进。
 
 > [!TIP]
 > **从 `v4.1.1` 或更早版本升级：** Companion Skill 已从 `ai-collaboration-workflow` 更名为 `repo-continuity`。
@@ -32,7 +34,7 @@ Repo Continuity 让仓库成为所有 Agent 共享的可信上下文：
 
 ```bash
 npx skills add \
-  https://github.com/vector233/repo-continuity/tree/v4.5.1/skills/repo-continuity \
+  https://github.com/vector233/repo-continuity/tree/v4.5.2/skills/repo-continuity \
   --skill repo-continuity \
   -a claude-code \
   -g -y
@@ -42,7 +44,7 @@ npx skills add \
 
 ```bash
 npx skills add \
-  https://github.com/vector233/repo-continuity/tree/v4.5.1/skills/repo-continuity \
+  https://github.com/vector233/repo-continuity/tree/v4.5.2/skills/repo-continuity \
   --skill repo-continuity \
   -a codex \
   -g -y
@@ -62,7 +64,7 @@ npx skills add \
 Companion Skill 不是必需项。如果是一个尚不存在 Agent 指令或知识目录冲突的新仓库，可以复制固定版本的 payload：
 
 ```bash
-git clone --branch v4.5.1 --depth 1 \
+git clone --branch v4.5.2 --depth 1 \
   https://github.com/vector233/repo-continuity.git
 
 cp -R repo-continuity/template/. /path/to/your-project/
