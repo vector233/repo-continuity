@@ -149,7 +149,7 @@ python3 skills/repo-continuity/scripts/workflow_task.py new <child-slug> \
   --initiative <INITIATIVE-ID> --depends-on <WORK-ID>
 ```
 
-外部记录是权威父级时，使用 `--external-parent <tracker-ref>` 代替 `--initiative`。恢复任务时从子分支和子 WORK 开始；只有共享门禁、依赖或集成约束影响当前切片时才加载 Initiative，默认不加载兄弟 WORK。
+依赖尚未 `done` 时，helper 创建的子 WORK 保持 `backlog`；所有依赖完成后再改为 `active`。外部记录是权威父级时，使用 `--external-parent <tracker-ref>` 代替 `--initiative`。恢复任务时从子分支和子 WORK 开始；只有共享门禁、依赖或集成约束影响当前切片时才加载 Initiative，默认不加载兄弟 WORK。
 
 恢复长任务：
 

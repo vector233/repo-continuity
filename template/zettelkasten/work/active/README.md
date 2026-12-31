@@ -4,7 +4,7 @@ Routing status: pending
 
 Set the literal line above to `Routing status: ready` only after initialization or an explicit inventory has created every open route. A newly copied directory does not prove an existing project has been migrated. The optional `reindex` helper preserves this README and updates that line after building the routes.
 
-Each `*.ref.md` points to one open WORK or Initiative. The directory contains only navigation, never duplicated status, validation, checkpoints or child rollups. See [[knowledge-lifecycle]].
+Each `*.ref.md` points to one open WORK or Initiative. The directory contains only navigation, never duplicated status, validation, checkpoints or child rollups. Write a note about the task in its source record, not here: the optional helpers leave a route that still points at its source untouched and refuse to replace or remove one that holds anything else. See [[knowledge-lifecycle]].
 
 For `work/WORK-YYYYMMDDHHMMSS-short-name.md`, create `work/active/WORK-YYYYMMDDHHMMSS-short-name.ref.md`:
 

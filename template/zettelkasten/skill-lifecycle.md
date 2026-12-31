@@ -36,7 +36,7 @@ Do not promote story-specific implementation detail, temporary incidents, guesse
 3. Copy [[templates/project-skill]] to `project-skills/<skill-name>/SKILL.md`.
 4. Keep Skill frontmatter limited to `name` and `description`; the description must contain concrete triggers.
 5. Add use, non-use, procedure, validation, recovery, and provenance sections.
-6. Add or update the compact routing row in `project-skills/INDEX.md`, including status, verification date, and review interval.
+6. Add or update the compact routing row in `project-skills/INDEX.md`, including status, verification date, and review interval. A Skill kept beside the code it serves stays there: write its row's Skill cell as a relative link, `[name](../path/to/SKILL.md)`, and the doctor checks the link and the row.
 7. Check the Skill structure, index routing, trigger uniqueness, links, and verification date; use the optional companion validator when available.
 8. Retrieval-test with a fresh agent or a realistic prompt when the procedure is important or easy to misroute.
 9. Mark stale Skills `needs-verification` in the index. Deprecate superseded Skills and point to the replacement. Once live references are updated, remove retired procedures from the active index and archive their complete directories through [[knowledge-lifecycle]]. Never treat overdue verification as proof that a Skill is obsolete.

@@ -10,13 +10,15 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
 
-from workflow_archive import (ARCHIVE_ROOT, ArchiveError, archive_reference,
-                              open_artifacts, route_matches, route_path, safe_path,
-                              scoped_artifacts, validate_terminal_evidence)
+from workflow_archive import (ARCHIVE_ROOT, OPEN_STATES, ArchiveError, archive_reference,
+                              open_artifacts, reopened_archive_conflict, route_matches,
+                              route_notes, route_path, safe_path, scoped_artifacts,
+                              snapshot_field_conflict, validate_terminal_evidence)
 
 
 CORE_FILES = (
@@ -77,10 +79,22 @@ EXPERIENCE_DECISIONS = {"pending", "promoted", "updated", "no-op", "not-promoted
 
 PLACEHOLDER_RE = re.compile(r"\{\{[A-Z_]+\}\}")
 WIKI_LINK_RE = re.compile(r"(?<!!)\[\[([^\]|#]+)")
-FENCED_CODE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*\1[^\n]*$|\Z)", re.DOTALL | re.MULTILINE)
 INLINE_CODE_RE = re.compile(r"(`+)(?:.|\n)*?\1")
+# What markdown_blocks() tells apart where the content of a line starts: a list item, the fence that opens a
+# block (the info string of a backtick fence holds no backtick, so a code span that starts a line opens
+# nothing), a heading or thematic break, the underline of a heading, and a cell of a table's delimiter row.
+LIST_ITEM_RE = re.compile(r"(?:[-+*]|([0-9]{1,9})[.)])(?= |$)")
+FENCE_RE = re.compile(r"(`{3,})[^`]*$|(~{3,}).*$")
+BREAK_RE = re.compile(r"#{1,6}(?: |$)|(?:(?:\* *){3,}|(?:- *){3,}|(?:_ *){3,})$")
+UNDERLINE_RE = re.compile(r"(?:=+|-+) *$")
+DELIMITER_RE = re.compile(r":?-+:?")
+QUOTE = -1
+# Every character str.splitlines() ends a line at stays, so the lines of a blanked text keep their numbers.
+NOT_A_LINE_BREAK_RE = re.compile(r"[^\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
 TOP_LEVEL_FIELD_RE = re.compile(r"^([A-Za-z0-9_-]+):[ \t]*(.*)$")
+SKILL_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
+NEXT_SECTION_RE = re.compile(r"^## ", re.MULTILINE)
 PROMOTION_COMPLETE_RE = re.compile(
     r"^-\s*Experience Promotion complete:\s*yes\s*$",
     re.IGNORECASE | re.MULTILINE,
@@ -134,18 +148,167 @@ def read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def markdown_blocks(lines: list[str]) -> tuple[list[tuple[int, int, bool]], list[int]]:
+    """How Markdown groups the lines: its blocks of code, and the list item or block quote that holds each line.
+
+    A block of code is (first line, last line, closed). A fenced block is read from where the list item or
+    block quote around it starts its content: the fence may follow their markers on the same line, and four
+    columns further in it is no fence. One that meets no closing fence is not `closed`: it ends where the
+    list item or block quote around it ends, or with the text. A line of indented code is a block of its own.
+
+    The second list gives, for each line, the line that began the outermost list item or block quote it
+    lies in, or -1. HTML is read as text, so a fence inside an HTML comment still opens a block.
+    """
+    def text_from(line: str, column: int) -> int:
+        return len(line) - len(line[column:].lstrip(" "))
+
+    blocks: list[tuple[int, int, bool]] = []
+    held: list[int] = []     # for each line read so far and one before them: what holds the reader after it
+    holders: list[int] = []  # the open block quotes (QUOTE) and list items (how far in from their holder the content starts)
+    root = -1                # the line that opened the first of them
+    paragraph = False        # the innermost of them ends in an open paragraph, which the next line may continue
+    table = False            # or in a table, which goes on only in a line that continues all of them
+    head = ""                # the text of the line before, which a delimiter row under it makes a table header
+    bare = False             # the innermost is a list item that holds nothing yet
+    fence = None             # the open block: (first line, fence character, fence length, holders around it)
+    last = 0                 # its last line that is not blank
+    for index, raw in enumerate(lines):
+        held.append(root if holders else -1)
+        line = raw.removesuffix("\r").expandtabs(4)
+        column = depth = 0   # how many holders this line continues, and where the innermost starts its content
+        for holder in holders:
+            start = text_from(line, column)
+            if holder == QUOTE:
+                if start == len(line) or start - column > 3 or line[start] != ">":
+                    break
+                column = start + (2 if line[start + 1 : start + 2] == " " else 1)
+            elif start - column < holder and start < len(line):  # a blank line stays in a list item
+                break
+            else:
+                column += holder
+            depth += 1
+        start = text_from(line, column)
+        blank = start == len(line)
+        if fence:
+            if depth == fence[3]:
+                text = line[start:].rstrip(" ")
+                if line.strip(" "):  # the bare marker of a block quote around the block is one of its lines too
+                    last = index
+                if text and start - column < 4 and len(text) >= fence[2] and set(text) == {fence[1]}:
+                    blocks.append((fence[0], index, True))
+                    fence = None
+                continue
+            blocks.append((fence[0], last, False))  # what held the block has ended, and the block with it
+            fence = None
+        if blank:
+            del holders[depth - (bare and depth == len(holders)) :]  # a bare item ends at the blank line under it
+            paragraph = table = bare = False
+            continue
+        opened = bare = False  # this line has opened a holder of its own
+        while True:
+            rest = line[start:]
+            if start - column > 3:
+                kind, rest = ("more", "") if paragraph and not opened else ("code", rest)
+                break
+            if rest.startswith(">"):
+                del holders[depth:]
+                root = root if holders else index
+                holders.append(QUOTE)
+                depth += 1
+                opened = True
+                column = start + (2 if rest[1:2] == " " else 1)
+                start = text_from(line, column)
+                if start == len(line):
+                    kind = "empty"
+                    break
+                continue
+            opener = FENCE_RE.match(rest)
+            if opener:
+                kind = "fence"
+                break
+            # The line continues every holder and meets the open paragraph: only some blocks start there.
+            meets = paragraph and depth == len(holders) and not opened
+            if meets and UNDERLINE_RE.match(rest) or BREAK_RE.match(rest):
+                kind = "break"
+                break
+            marker = LIST_ITEM_RE.match(rest)
+            after = rest[marker.end() :] if marker else ""
+            # An item with nothing in it, or numbered other than 1, does not start in the middle of a paragraph.
+            if not marker or meets and (not after.strip(" ") or int(marker.group(1) or 1) != 1):
+                goes_on = paragraph or table and depth == len(holders)
+                kind = "more" if goes_on and not opened else "text"
+                break
+            del holders[depth:]
+            root = root if holders else index
+            depth += 1
+            opened = True
+            spaces = len(after) - len(after.lstrip(" "))
+            if spaces == len(after):
+                holders.append(start - column + marker.end() + 1)
+                bare = True
+                kind = "empty"
+                break
+            holders.append(start - column + marker.end() + (spaces if spaces < 5 else 1))
+            column += holders[-1]
+            start += marker.end() + spaces
+        if kind == "more":  # the paragraph or the table goes on, and whatever is open stays open
+            if paragraph and depth == len(holders) and heads_table(head, rest):
+                paragraph, table = False, True
+            head = rest
+            continue
+        del holders[depth:]
+        paragraph, table, head = kind == "text", False, rest
+        if kind == "code":
+            blocks.append((index, index, True))
+        if kind == "fence":
+            fence = (index, rest[0], len(opener.group(1) or opener.group(2)), depth)
+            last = index
+    if fence:
+        blocks.append((fence[0], last, False))
+    held.append(root if holders else -1)
+    return blocks, held[1:]
+
+
+def heads_table(header: str, row: str) -> bool:
+    """Whether `row` is the delimiter row that makes a table of itself and the header above it."""
+    def cells(line: str) -> list[str]:  # the pipe at the start of a row is optional
+        return split_markdown_table_row(line if line.startswith("|") else "|" + line)
+
+    found = cells(row)
+    return (bool(found) and ("|" in row or ":" in row) and all(map(DELIMITER_RE.fullmatch, found))
+            and len(cells(header)) == len(found))
+
+
+def code_blocks(lines: list[str]) -> list[tuple[int, int, bool]]:
+    return markdown_blocks(lines)[0]
+
+
+def blank_code(text: str, blank: Callable[[str], str]) -> str:
+    lines = text.split("\n")
+    for first, last, _ in code_blocks(lines):
+        lines[first : last + 1] = map(blank, lines[first : last + 1])
+    return "\n".join(lines)
+
+
 def strip_code(text: str) -> str:
-    """Blank out fenced blocks and inline code spans.
+    """Blank out code blocks and inline code spans.
 
     Wiki links are not links inside code. Without this, a documented shell
     conditional such as [[ "$rc" == "0" ]] is reported as a broken wiki link.
     Spans are replaced with blank lines rather than removed so that any
     line-based reporting keeps its original line numbers.
     """
-    def blank(match: re.Match[str]) -> str:
-        return "\n" * match.group(0).count("\n")
+    return INLINE_CODE_RE.sub(lambda match: "\n" * match.group(0).count("\n"), blank_code(text, lambda line: ""))
 
-    return INLINE_CODE_RE.sub(blank, FENCED_CODE_RE.sub(blank, text))
+
+def mask_code(text: str) -> str:
+    """The text with its code blocks blanked, every character and line still in its place.
+
+    A heading, table row or label quoted in a code block is an example, not part
+    of the record. Checks and commands find a record's structure in this view, and
+    a command then edits the original text at the same position.
+    """
+    return blank_code(text, lambda line: NOT_A_LINE_BREAK_RE.sub(" ", line))
 
 
 def relative(root: Path, path: Path) -> Path:
@@ -397,16 +560,29 @@ def heading_re(heading: str) -> re.Pattern[str]:
 
 
 def find_heading(text: str, heading: str) -> re.Match[str] | None:
-    return heading_re(heading).search(text)
+    """The record's own heading. Its position holds in the original text."""
+    return heading_re(heading).search(mask_code(text))
+
+
+def quoted_only(text: str, heading: str) -> str:
+    """What a missing-heading message ends with when the heading can be seen in the file, but only in a quote."""
+    return ": it appears only inside a fenced code block" if heading_re(heading).search(text) else ""
+
+
+def section_bounds(text: str, heading: str) -> tuple[int, int] | None:
+    """Where a section's body starts and ends: from its heading to the record's next level-2 heading."""
+    masked = mask_code(text)
+    match = heading_re(heading).search(masked)
+    if match is None:
+        return None
+    following = NEXT_SECTION_RE.search(masked, match.end())
+    return match.end(), following.start() if following else len(text)
 
 
 def section_body(text: str, heading: str) -> str:
-    match = find_heading(text, heading)
-    if match is None:
-        return ""
-    rest = text[match.end() :]
-    following = re.search(r"^## ", rest, re.MULTILINE)
-    return rest[: following.start()] if following else rest
+    """A section's own content. A code block inside it is blank: what it quotes is not what the section states."""
+    bounds = section_bounds(text, heading)
+    return mask_code(text)[bounds[0] : bounds[1]] if bounds else ""
 
 
 def report_heading(
@@ -423,7 +599,7 @@ def report_heading(
     """
     match = find_heading(text, section)
     if match is None:
-        add(findings, "ERROR", f"{subject} is missing {section}", rel_path)
+        add(findings, "ERROR", f"{subject} is missing {section}{quoted_only(text, section)}", rel_path)
         return
     expected = section.strip().removeprefix("##").strip()
     if match.group("title") != expected:
@@ -463,13 +639,34 @@ def split_markdown_table_row(line: str) -> list[str]:
     return cells
 
 
-def experience_candidate_rows(text: str) -> list[list[str]]:
-    rows: list[list[str]] = []
-    for line in section_body(text, "Experience Candidates").splitlines():
-        cells = split_markdown_table_row(line)
-        if len(cells) >= 5 and cells[0] not in {"Candidate", "---"}:
-            rows.append(cells)
+def experience_table_rows(text: str) -> list[tuple[int, list[str]]]:
+    """Candidate rows, each with its line number, from every section headed Experience Candidates.
+
+    Checks and commands share this one parse. A second rule for what a row is
+    lets a command write a table that the checks then refuse, and reading only
+    the first section lets a later table hide an undecided candidate. A heading
+    or table quoted in a code block is an example, not part of the record.
+    """
+    rows: list[tuple[int, list[str]]] = []
+    heading = heading_re("Experience Candidates")
+    inside = False
+    for index, line in enumerate(mask_code(text).splitlines()):
+        if heading.match(line):
+            inside = True
+        elif line.startswith("## "):
+            inside = False
+        elif inside:
+            cells = split_markdown_table_row(line)
+            if len(cells) < 5 or cells[0] == "Candidate":
+                continue
+            if all(not cell or set(cell) <= {"-", ":"} for cell in cells):
+                continue  # the separator under the header, whatever its alignment, or an empty row
+            rows.append((index, cells))
     return rows
+
+
+def experience_candidate_rows(text: str) -> list[list[str]]:
+    return [cells for _, cells in experience_table_rows(text)]
 
 
 def has_pending_experience_decision(text: str) -> bool:
@@ -570,7 +767,8 @@ def check_artifacts(root: Path, findings: list[Finding], full: bool = False) -> 
         if not field_value(text, "archive_ref"):
             for section in WORK_REQUIRED_SECTIONS:
                 report_heading(findings, text, section, "work item", rel_path)
-        for cells in experience_candidate_rows(text):
+        candidates = experience_candidate_rows(text)
+        for cells in candidates:
             decision = cells[2].strip().lower()
             if decision not in EXPERIENCE_DECISIONS:
                 add(findings, "ERROR", f"invalid experience decision {decision!r}", rel_path)
@@ -602,8 +800,11 @@ def check_artifacts(root: Path, findings: list[Finding], full: bool = False) -> 
                 )
             add(findings, "INFO", f"active work: status={status}, branch={branch or 'unknown'}", rel_path)
         if status == "done" and not field_value(text, "archive_ref"):
-            if not PROMOTION_COMPLETE_RE.search(text):
+            if not PROMOTION_COMPLETE_RE.search(mask_code(text)):
                 add(findings, "ERROR", "closed work has incomplete Experience Promotion", rel_path)
+            if not candidates:
+                add(findings, "ERROR", "closed work has no experience candidate row; record each lesson "
+                    "or an explicit not-promoted result", rel_path)
             if has_pending_experience_decision(text):
                 add(findings, "ERROR", "closed work has a pending experience candidate", rel_path)
             if route == "governed" and has_pending_governed_gate(text):
@@ -696,8 +897,13 @@ def check_lifecycle(root: Path, findings: list[Finding], full: bool = False) -> 
         is_open = field_value(text, "status") in {"backlog", "active", "blocked", "review"}
         if is_open != (path in routes):
             add(findings, "ERROR", "open-work route disagrees with source; review reindex --dry-run", relative(root, path))
-        if path in routes and not route_matches(path, text, read_text(route_path(root, path))):
-            add(findings, "ERROR", "stale work routing hint; update the route with its source", relative(root, path))
+        if path in routes:
+            route = route_path(root, path)
+            pointer = read_text(route)
+            if not route_matches(path, text, pointer):
+                add(findings, "ERROR", "stale work routing hint; update the route with its source", relative(root, path))
+            if route_notes(pointer):
+                add(findings, "WARN", "open-work route holds notes beyond routing; move them into the source record", relative(root, route))
     for path in markdown_files(root, full):
         if path.is_relative_to(root / ARCHIVE_ROOT):
             continue
@@ -708,8 +914,9 @@ def check_lifecycle(root: Path, findings: list[Finding], full: bool = False) -> 
         for field in ("archive_summary", "archive_reason", "archive_sha256", "archived_at"):
             if not field_value(text, field):
                 add(findings, "ERROR", f"archived record is missing {field}", rel_path)
-        if field_value(text, "status") not in TERMINAL_STATES | {"superseded", "deprecated", "retired"}:
-            add(findings, "ERROR", "restore archived content before reopening or reactivating it", rel_path)
+        reopened = reopened_archive_conflict(text)
+        if reopened:
+            add(findings, "ERROR", reopened, rel_path)
         try:
             snapshot = archive_reference(root, text)
             if not re.fullmatch(r"[0-9a-f]{64}", field_value(text, "archive_sha256") or ""):
@@ -721,9 +928,9 @@ def check_lifecycle(root: Path, findings: list[Finding], full: bool = False) -> 
                 if hashlib.sha256(original).hexdigest() != field_value(text, "archive_sha256"):
                     raise ArchiveError("archive checksum mismatch")
                 evidence = original.decode("utf-8")
-                for field in ("work_id", "initiative_id", "depends_on", "status", "route"):
-                    if field_value(text, field) != field_value(evidence, field):
-                        raise ArchiveError(f"archived {field} differs from original; restore before changing task state")
+                diverged = snapshot_field_conflict(text, evidence)
+                if diverged and not reopened:
+                    raise ArchiveError(diverged)
                 if path.parent == root / "zettelkasten/work":
                     validate_terminal_evidence(path, evidence)
         except (ArchiveError, UnicodeError) as exc:
@@ -763,15 +970,17 @@ def check_note_freshness(root: Path, findings: list[Finding], full: bool = False
 
 def skill_index_rows(index_text: str) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
-    for line in index_text.splitlines():
+    for line in mask_code(index_text).splitlines():
         if not line.startswith("|"):
             continue
         cells = split_markdown_table_row(line)
         if len(cells) < 6 or cells[0] in {"Skill", "---", "None"} or set(cells[0]) == {"-"}:
             continue
+        link = SKILL_LINK_RE.fullmatch(cells[0])
         rows.append(
             {
-                "name": cells[0],
+                "name": link.group(1) if link else cells[0],
+                "target": link.group(2).split("#", 1)[0] if link else "",
                 "trigger": cells[1],
                 "exclude": cells[2],
                 "status": cells[3],
@@ -787,12 +996,40 @@ def check_project_skills(root: Path, findings: list[Finding]) -> None:
     index_path = skills_root / "INDEX.md"
     index_text = read_text(index_path) if index_path.is_file() else ""
     rows = skill_index_rows(index_text)
-    rows_by_name = {row["name"]: row for row in rows}
     skill_dirs = [path for path in sorted(skills_root.iterdir()) if path.is_dir() and not path.name.startswith(".")] if skills_root.is_dir() else []
     if skill_dirs and "| None |" in index_text:
         add(findings, "WARN", "project Skill index still contains the empty None row", relative(root, index_path))
     triggers: dict[str, str] = {}
+    checked: set[int] = set()
     today = date.today()
+
+    def linked_file(row: dict[str, str]) -> Path | None:
+        target = row["target"]
+        return Path(os.path.normpath(skills_root / target)) if target and "://" not in target else None
+
+    def check_row(row: dict[str, str], rel_path: Path) -> None:
+        checked.add(id(row))
+        status = row["status"]
+        if status not in SKILL_STATES:
+            add(findings, "ERROR", f"invalid project Skill status {status!r}", relative(root, index_path))
+        trigger_key = re.sub(r"\s+", " ", row["trigger"].lower()).strip()
+        if trigger_key in triggers:
+            add(findings, "WARN", f"duplicate project Skill trigger also used by {triggers[trigger_key]}", relative(root, index_path))
+        elif trigger_key:
+            triggers[trigger_key] = row["name"]
+        if status == "needs-verification":
+            add(findings, "WARN", "project Skill requires verification before use", rel_path)
+        if status == "active":
+            verified = parse_iso_date(row["last_verified"])
+            try:
+                interval = int(row["review_after_days"])
+            except ValueError:
+                interval = 0
+            if verified is None or interval <= 0:
+                add(findings, "ERROR", "active project Skill needs a verification date and positive review interval", relative(root, index_path))
+            elif (today - verified).days > interval:
+                add(findings, "WARN", "project Skill verification is stale", rel_path)
+
     for directory in skill_dirs:
         skill_file = directory / "SKILL.md"
         rel_path = relative(root, skill_file)
@@ -814,50 +1051,58 @@ def check_project_skills(root: Path, findings: list[Finding]) -> None:
             add(findings, "ERROR", "project Skill description must include concrete triggers", rel_path)
         for section in SKILL_REQUIRED_SECTIONS:
             report_heading(findings, text, section, "project Skill", rel_path)
-        row = rows_by_name.get(directory.name)
-        if row is None:
+        named = [row for row in rows if row["name"] == directory.name]
+        if not named:
             add(findings, "ERROR", "project Skill is not routed from INDEX.md", rel_path)
-        else:
-            status = row["status"]
-            if status not in SKILL_STATES:
-                add(findings, "ERROR", f"invalid project Skill status {status!r}", relative(root, index_path))
-            trigger_key = re.sub(r"\s+", " ", row["trigger"].lower()).strip()
-            if trigger_key in triggers:
-                add(findings, "WARN", f"duplicate project Skill trigger also used by {triggers[trigger_key]}", relative(root, index_path))
-            elif trigger_key:
-                triggers[trigger_key] = directory.name
-            if status == "needs-verification":
-                add(findings, "WARN", "project Skill requires verification before use", rel_path)
-            if status == "active":
-                verified = parse_iso_date(row["last_verified"])
-                try:
-                    interval = int(row["review_after_days"])
-                except ValueError:
-                    interval = 0
-                if verified is None or interval <= 0:
-                    add(findings, "ERROR", "active project Skill needs a verification date and positive review interval", relative(root, index_path))
-                elif (today - verified).days > interval:
-                    add(findings, "WARN", "project Skill verification is stale", rel_path)
+        for row in named:
+            linked = linked_file(row)
+            if linked is not None and linked.is_file() and linked.resolve() != skill_file.resolve():
+                add(findings, "ERROR", f"project Skill index row links another file: {row['target']}", rel_path)
+            check_row(row, rel_path)
         if (directory / "README.md").exists():
             add(findings, "WARN", "project Skill should not include an auxiliary README.md", relative(root, directory / "README.md"))
+    # A row may link a Skill kept beside the code it serves. Its own format is that location's concern.
+    for row in rows:
+        skill_file = linked_file(row)
+        if skill_file is None:
+            continue
+        if not skill_file.is_file():
+            add(findings, "ERROR", f"project Skill index links a missing file: {row['target']}", relative(root, index_path))
+        elif id(row) not in checked:
+            check_row(row, relative(root, skill_file))
 
 
-def collect_work_records(root: Path) -> list[WorkRecord]:
+def collect_work_records(root: Path) -> tuple[list[WorkRecord], list[str], bool]:
+    """Return the work in progress on this checkout's branch, the open work that declares no
+    branch, and whether any open work declares this branch.
+
+    A record without a branch is never evidence about the current checkout:
+    presenting it with this branch and HEAD would bind unrelated work to it.
+    Backlog work is open but not in progress: it claims its branch without being listed.
+    """
     actual_branch = current_branch(root)
     if not actual_branch:
-        return []
+        return [], [], False
     dirty = worktree_is_dirty(root)
     commit = last_commit(root)
     records: list[WorkRecord] = []
+    unbound: list[str] = []
+    declared_here = False
     for path in open_artifacts(root):
         if not path.name.startswith("WORK-"):
             continue
         text = read_text(path)
         status = field_value(text, "status") or "unknown"
-        if status not in ACTIVE_WORK_STATES:
+        if status not in OPEN_STATES:
             continue
         declared_branch = field_value(text, "branch") or ""
-        if actual_branch and declared_branch and actual_branch != declared_branch:
+        if not declared_branch:
+            unbound.append(field_value(text, "work_id") or path.stem)
+            continue
+        if actual_branch != declared_branch:
+            continue
+        declared_here = True
+        if status not in ACTIVE_WORK_STATES:
             continue
         records.append(
             WorkRecord(
@@ -877,7 +1122,7 @@ def collect_work_records(root: Path) -> list[WorkRecord]:
                 last_commit=commit,
             )
         )
-    return records
+    return records, unbound, declared_here
 
 
 def normalized_scope(value: str) -> str:
@@ -917,13 +1162,28 @@ def find_scope_overlaps(records: list[WorkRecord]) -> list[dict[str, object]]:
 def status_payload(root: Path, all_worktrees: bool, full: bool = False) -> dict[str, object]:
     roots = registered_worktrees(root) if all_worktrees else [root]
     records: list[WorkRecord] = []
+    unbound_work: list[str] = []
+    unmatched_checkouts: list[dict[str, str]] = []
+    unreadable_worktrees: list[dict[str, str]] = []
     detached_worktrees: list[str] = []
     for candidate in roots:
         if candidate.is_dir():
-            if not current_branch(candidate):
+            branch = current_branch(candidate)
+            if not branch:
                 detached_worktrees.append(str(candidate))
                 continue
-            records.extend(collect_work_records(candidate))
+            try:
+                matched, unbound, declared_here = collect_work_records(candidate)
+            except ArchiveError as exc:
+                if candidate.resolve() == root.resolve():
+                    raise
+                # Another worktree without routes must not hide every other result.
+                unreadable_worktrees.append({"worktree": str(candidate), "reason": str(exc)})
+                continue
+            records.extend(matched)
+            unbound_work.extend(work_id for work_id in unbound if work_id not in unbound_work)
+            if not declared_here:
+                unmatched_checkouts.append({"worktree": str(candidate), "branch": branch})
     initiative_rollups: list[dict[str, object]] = []
     current_artifacts = workflow_artifacts(root, full)
     current_works = {
@@ -960,9 +1220,12 @@ def status_payload(root: Path, all_worktrees: bool, full: bool = False) -> dict[
         "all_worktrees": all_worktrees,
         "initiatives": initiative_rollups,
         "active_work": [asdict(record) for record in records],
+        "unbound_work": unbound_work,
+        "unmatched_checkouts": unmatched_checkouts,
         "scope_overlaps": find_scope_overlaps(records),
         "unscoped_work": [record.work_id for record in records if not record.owned_paths],
         "detached_worktrees": detached_worktrees,
+        "unreadable_worktrees": unreadable_worktrees,
     }
 
 
@@ -993,12 +1256,18 @@ def print_status(root: Path, all_worktrees: bool, as_json: bool, full: bool = Fa
             f"- {record['work_id']}: {record['status']}; branch={record['declared_branch'] or 'unknown'}; "
             f"worktree={record['worktree']}; {marker}; next={record['next_action'] or 'unspecified'}"
         )
+    for checkout in payload["unmatched_checkouts"]:
+        print(f"No open work declares branch {checkout['branch']}: {checkout['worktree']}")
+    if payload["unbound_work"]:
+        print("Open work without a branch (select by ID, never by checkout): " + ", ".join(payload["unbound_work"]))
     for overlap in payload["scope_overlaps"]:
         print(f"WARN: scope overlap {overlap['left']} / {overlap['right']}: {', '.join(overlap['paths'])}")
     if payload["unscoped_work"]:
         print("WARN: active work without owned paths: " + ", ".join(payload["unscoped_work"]))
     for worktree in payload["detached_worktrees"]:
         print(f"WARN: detached worktree has no branch-matched active work: {worktree}")
+    for worktree in payload["unreadable_worktrees"]:
+        print(f"WARN: worktree was skipped: {worktree['worktree']}: {worktree['reason']}")
 
 
 def print_findings(root: Path, findings: list[Finding]) -> None:

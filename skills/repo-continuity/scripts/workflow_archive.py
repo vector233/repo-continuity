@@ -16,9 +16,21 @@ from pathlib import Path
 WORK_ROOT = Path("zettelkasten/work")
 ACTIVE_ROOT = WORK_ROOT / "active"
 ARCHIVE_ROOT = Path("zettelkasten/archive")
-ARTIFACT_ID = re.compile(r"^(?:WORK|INITIATIVE)-[0-9]{14}-[a-z0-9][a-z0-9-]*$")
+ARTIFACT_ID_PATTERN = r"(?:WORK|INITIATIVE)-[0-9]{14}-[a-z0-9][a-z0-9-]*"
+ARTIFACT_ID = re.compile(rf"^{ARTIFACT_ID_PATTERN}$")
 OPEN_STATES = {"backlog", "active", "blocked", "review"}
 TERMINAL_STATES = {"done", "cancelled"}
+RETIRED_STATES = {"superseded", "deprecated", "retired"}
+ARCHIVED_FIELDS = ("work_id", "initiative_id", "external_parent", "status", "route")
+RESTORE_REPLACES = ("Restore replaces the whole file with the snapshot: if only {changed} changed, set it back and "
+                    "restore first; if the file now holds content to keep, remove its archive fields and link "
+                    "the snapshot as history")
+# A Source line is routing only when it is the bare link, with or without the file suffix; an alias or
+# anything after the link is a note.
+ROUTE_LINE_RE = re.compile(
+    rf"# \S+|Branch hint: `[^`]*`|Source: \[\[work/{ARTIFACT_ID_PATTERN}(?:\.md)?\]\]"
+    r"|Routing only; read the source for authoritative state\."
+)
 ROUTE_README = "# Open Work Routes\n\nRouting status: ready\n\nEach `*.ref.md` points to one open WORK or Initiative. Status and task state remain in the stable source. See [[knowledge-lifecycle]].\n"
 
 
@@ -60,11 +72,39 @@ def route_text(source: Path, text: str) -> str:
 
 
 def route_matches(source: Path, text: str, pointer: str) -> bool:
+    """A route routes its source through exactly one Branch hint and one Source line, both current."""
     from workflow_doctor import field_value
 
     branch = field_value(text, "branch") or "coordination"
-    return (f"Branch hint: `{branch}`" in pointer.splitlines()
-            and f"Source: [[work/{source.stem}]]" in pointer.splitlines())
+    lines = [line.strip() for line in pointer.splitlines()]
+    return ([line for line in lines if line.startswith("Branch hint:")] == [f"Branch hint: `{branch}`"]
+            and [line for line in lines if line.startswith("Source:")] == [f"Source: [[work/{source.stem}]]"])
+
+
+def route_notes(pointer: str) -> list[str]:
+    """Lines a route holds beyond routing. Task state belongs in the source record."""
+    return [line for line in map(str.strip, pointer.splitlines()) if line and not ROUTE_LINE_RE.fullmatch(line)]
+
+
+def keep_route_notes(route: Path) -> None:
+    if route.is_file() and route_notes(route.read_text()):
+        raise ArchiveError(f"{route.name} holds notes beyond routing; move them into the source record "
+                           "before the route is replaced or removed")
+
+
+def route_change(root: Path, source: Path, text: str) -> dict[Path, bytes | None]:
+    """Plan a source's route. One that still routes it stays as it is, and notes are never dropped."""
+    from workflow_doctor import field_value
+
+    route = route_path(root, source)
+    if field_value(text, "status") in OPEN_STATES:
+        if route.is_file() and route_matches(source, text, route.read_text()):
+            return {}
+        desired: bytes | None = route_text(source, text).encode()
+    else:
+        desired = None
+    keep_route_notes(route)
+    return {route: desired}
 
 
 def routing_ready(readme: Path) -> bool:
@@ -157,14 +197,10 @@ def apply_changes(root: Path, changes: dict[Path, bytes | None], dry_run: bool) 
 
 
 def write_artifact(root: Path, source: Path, text: str) -> None:
-    from workflow_doctor import field_value
-
     readme = safe_path(root, ACTIVE_ROOT / "README.md")
     if not routing_ready(readme):
         raise ArchiveError("open-work routing is missing; review workflow_archive.py reindex --dry-run before updating work")
-    route = route_path(root, source)
-    pointer = route_text(source, text).encode() if field_value(text, "status") in OPEN_STATES else None
-    apply_changes(root, {source: text.encode(), route: pointer}, False)
+    apply_changes(root, {source: text.encode(), **route_change(root, source, text)}, False)
 
 
 def archive_target(root: Path, value: str) -> Path:
@@ -191,12 +227,64 @@ def archive_reference(root: Path, text: str) -> Path:
     return path
 
 
+def reopened_archive_conflict(text: str) -> str | None:
+    """Explain why a source that references an archive is no longer its archived summary."""
+    from workflow_doctor import field_value
+
+    status = field_value(text, "status")
+    if status in TERMINAL_STATES | RETIRED_STATES:
+        return None
+    return (f"source with archive_ref is {status or 'missing a status'}, not an archived summary. "
+            + RESTORE_REPLACES.format(changed="the status"))
+
+
+def snapshot_field_conflict(text: str, evidence: str) -> str | None:
+    """Name a field the frontmatter no longer shares with its snapshot. The body is not compared."""
+    from workflow_doctor import field_list, field_value
+
+    changed = [field for field in ARCHIVED_FIELDS if field_value(text, field) != field_value(evidence, field)]
+    if field_list(text, "depends_on") != field_list(evidence, "depends_on"):
+        changed.append("depends_on")
+    if not changed:
+        return None
+    return f"archived {changed[0]} differs from the snapshot. " + RESTORE_REPLACES.format(changed="that field")
+
+
+def require_archived_summary(text: str, original: bytes) -> None:
+    """Refuse to treat a reopened or diverged source as the summary of its snapshot.
+
+    A valid checksum proves the historical bytes are intact. It does not prove
+    that the stable source may be replaced by them or is already archived.
+    """
+    conflict = reopened_archive_conflict(text) or snapshot_field_conflict(text, original.decode("utf-8"))
+    if conflict:
+        raise ArchiveError(conflict)
+
+
+def has_unchecked_acceptance(text: str, heading: str = "Goal And Acceptance") -> bool:
+    from workflow_doctor import section_body
+
+    return bool(re.search(r"^- \[ \]", section_body(text, heading), re.MULTILINE))
+
+
+def learning_check_complete(text: str) -> bool:
+    """Every candidate has a final decision, its evidence, and a destination when knowledge changed."""
+    from workflow_doctor import EXPERIENCE_DECISIONS, experience_candidate_rows
+
+    rows = experience_candidate_rows(text)
+    return bool(rows) and not any(
+        cells[2].strip().lower() not in EXPERIENCE_DECISIONS - {"pending"}
+        or not cells[0].strip() or not cells[4].strip()
+        or (cells[2].strip().lower() in {"promoted", "updated", "no-op"} and not cells[3].strip())
+        for cells in rows
+    )
+
+
 def validate_terminal_evidence(source: Path, text: str) -> None:
     """Validate the record being compacted without reading unrelated historical work."""
-    from workflow_doctor import (EXPERIENCE_DECISIONS, WORK_REQUIRED_SECTIONS,
-                                 INITIATIVE_REQUIRED_SECTIONS, experience_candidate_rows,
+    from workflow_doctor import (WORK_REQUIRED_SECTIONS, INITIATIVE_REQUIRED_SECTIONS,
                                  field_value, find_heading, has_pending_governed_gate,
-                                 has_pending_initiative_gate, PROMOTION_COMPLETE_RE,
+                                 has_pending_initiative_gate, mask_code, PROMOTION_COMPLETE_RE,
                                  section_body)
 
     kind = "work_id" if source.stem.startswith("WORK-") else "initiative_id"
@@ -210,13 +298,7 @@ def validate_terminal_evidence(source: Path, text: str) -> None:
     if kind == "work_id":
         if field_value(text, "route") not in {"tracked", "governed"}:
             raise ArchiveError("WORK route must be tracked or governed")
-        rows = experience_candidate_rows(text)
-        if not PROMOTION_COMPLETE_RE.search(text) or not rows or any(
-            cells[2].strip().lower() not in EXPERIENCE_DECISIONS - {"pending"}
-            or not cells[0].strip() or not cells[4].strip()
-            or (cells[2].strip().lower() in {"promoted", "updated", "no-op"} and not cells[3].strip())
-            for cells in rows
-        ):
+        if not PROMOTION_COMPLETE_RE.search(mask_code(text)) or not learning_check_complete(text):
             raise ArchiveError("finish the Learning Check and decide every candidate before archival")
         if field_value(text, "route") == "governed" and has_pending_governed_gate(text):
             raise ArchiveError("resolve or explicitly waive pending governed gates before archival")
@@ -226,15 +308,14 @@ def validate_terminal_evidence(source: Path, text: str) -> None:
             for label in ("Acceptance complete", "Required gates closed", "Durable writeback complete"):
                 if not re.search(rf"^- {label}: yes\s*$", section_body(text, "Closure"), re.MULTILINE | re.IGNORECASE):
                     raise ArchiveError(f"closed work is missing {label}: yes")
-            acceptance = section_body(text, "Goal And Acceptance")
-            if re.search(r"^- \[ \]", acceptance, re.MULTILINE):
+            if has_unchecked_acceptance(text):
                 raise ArchiveError("resolve unchecked acceptance criteria before archival")
     else:
         if has_pending_initiative_gate(text):
             raise ArchiveError("resolve pending shared gates before archival")
         if not re.search(r"^- Final outcome:[ \t]*\S.*$", section_body(text, "Integration And Closure"), re.MULTILINE):
             raise ArchiveError("record the Initiative final outcome or cancellation disposition")
-        if field_value(text, "status") == "done" and re.search(r"^- \[ \]", section_body(text, "Overall Acceptance"), re.MULTILINE):
+        if field_value(text, "status") == "done" and has_unchecked_acceptance(text, "Overall Acceptance"):
             raise ArchiveError("resolve unchecked overall acceptance before archival")
 
 
@@ -246,8 +327,10 @@ def archive_plan(root: Path, source: Path, summary: str, reason: str) -> dict[Pa
     text = original.decode("utf-8")
     if field_value(text, "archive_ref"):
         snapshot = archive_reference(root, text)
-        if hashlib.sha256(snapshot.read_bytes()).hexdigest() != field_value(text, "archive_sha256"):
+        archived = snapshot.read_bytes()
+        if hashlib.sha256(archived).hexdigest() != field_value(text, "archive_sha256"):
             raise ArchiveError("archive checksum mismatch")
+        require_archived_summary(text, archived)
         return {}  # Repeating archive never creates another snapshot.
     if not summary.strip() or not reason.strip():
         raise ArchiveError("archive needs a concise outcome summary and a reason")
@@ -270,7 +353,7 @@ def archive_plan(root: Path, source: Path, summary: str, reason: str) -> dict[Pa
                     child_text = child.read_text()
                     if field_value(child_text, "initiative_id") == source.stem and field_value(child_text, "status") not in TERMINAL_STATES:
                         raise ArchiveError("an Initiative with open children cannot be archived")
-    elif status not in {"superseded", "deprecated", "retired"}:
+    elif status not in RETIRED_STATES:
         raise ArchiveError("knowledge must be superseded, deprecated, or retired after useful facts are promoted")
     digest = hashlib.sha256(original).hexdigest()
     relative = source.relative_to(root / "zettelkasten").with_suffix("")
@@ -301,7 +384,9 @@ def archive_plan(root: Path, source: Path, summary: str, reason: str) -> dict[Pa
         body += f"\n{heading}\n\nSee the historical evidence linked above.\n"
     changes: dict[Path, bytes | None] = {snapshot: original, source: (header + body).encode()}
     if is_work:
-        changes[route_path(root, source)] = None
+        route = route_path(root, source)
+        keep_route_notes(route)
+        changes[route] = None
     return changes
 
 
@@ -331,9 +416,8 @@ def reindex_plan(root: Path) -> dict[Path, bytes | None]:
         if status in OPEN_STATES:
             if field_value(text, "archive_ref"):
                 raise ArchiveError(f"restore archived content before reopening: {source.name}")
-            pointer = route_path(root, source)
-            desired.add(pointer)
-            changes[pointer] = route_text(source, text).encode()
+            desired.add(route_path(root, source))
+            changes.update(route_change(root, source, text))
     if directory.is_dir():
         for path in directory.iterdir():
             if path.name == "README.md":
@@ -341,6 +425,7 @@ def reindex_plan(root: Path) -> dict[Path, bytes | None]:
             if not path.name.endswith(".ref.md") or not ARTIFACT_ID.fullmatch(path.name.removesuffix(".ref.md")):
                 raise ArchiveError(f"unexpected route file; preserve and resolve manually: {path.name}")
             if path not in desired:
+                keep_route_notes(path)
                 changes[path] = None
     # Publish readiness last, after all routes have been written successfully.
     changes[readme] = readme_text.encode()
@@ -379,6 +464,7 @@ def main() -> int:
                 original = snapshot.read_bytes()
                 if hashlib.sha256(original).hexdigest() != field_value(text, "archive_sha256"):
                     raise ArchiveError("archive checksum mismatch; refusing to restore")
+                require_archived_summary(text, original)
                 changes = {source: original}
                 # Restoring content preserves its terminal/retired state. Reopening is separate.
         actual = {path: data for path, data in changes.items()

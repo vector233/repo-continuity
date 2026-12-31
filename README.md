@@ -149,7 +149,7 @@ python3 skills/repo-continuity/scripts/workflow_task.py new <child-slug> \
   --initiative <INITIATIVE-ID> --depends-on <WORK-ID>
 ```
 
-Use `--external-parent <tracker-ref>` instead of `--initiative` when the external record is authoritative. Resume from the child branch and WORK; load the Initiative only when a shared gate, dependency, or integration constraint affects that slice, and do not load sibling WORK records by default.
+The helper leaves a child whose prerequisite is not yet `done` in `backlog`; set it to `active` once every dependency is done. Use `--external-parent <tracker-ref>` instead of `--initiative` when the external record is authoritative. Resume from the child branch and WORK; load the Initiative only when a shared gate, dependency, or integration constraint affects that slice, and do not load sibling WORK records by default.
 
 Resume a long-running task:
 

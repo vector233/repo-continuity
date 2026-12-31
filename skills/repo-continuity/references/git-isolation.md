@@ -18,7 +18,7 @@ git worktree add ../<short-name> -b "task/${work_id}" <base>
 
 The helper may create a new worktree while the current checkout is dirty; it warns that uncommitted changes stay in the original checkout. It refuses to reuse an existing task branch unless `--reuse-existing` is explicit, and `--base` is never applied to a reused branch.
 
-When machine-readable coordination helps, use `python3 "$SKILL_ROOT/scripts/workflow_doctor.py" --root <repo-root> --status --all-worktrees --json` to aggregate active work and possible owned-path overlap.
+When machine-readable coordination helps, use `python3 "$SKILL_ROOT/scripts/workflow_doctor.py" --root <repo-root> --status --all-worktrees --json` to aggregate active work and possible owned-path overlap. Work is matched to a checkout only through its declared branch: `unbound_work` lists open work that declares none, `unmatched_checkouts` lists checkouts whose branch no open work declares, and `unreadable_worktrees` names any worktree skipped because its routes are missing. Backlog work is open, so it counts for both lists, but only active, blocked and review work appears in `active_work`.
 
 ## Commit Contract
 

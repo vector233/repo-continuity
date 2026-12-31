@@ -16,7 +16,7 @@ python3 "$SKILL_ROOT/scripts/workflow_archive.py" reindex --root <repo-root>
 python3 "$SKILL_ROOT/scripts/workflow_doctor.py" --root <repo-root> --full --strict
 ```
 
-Reindex reads every stable record, keeps only routes for `backlog`, `active`, `blocked`, and `review`, and never archives or edits the source bodies. Coordinate this maintenance serially with writers. Manually creating the same small Markdown routes is equivalent.
+Reindex reads every stable record, keeps only routes for `backlog`, `active`, `blocked`, and `review`, and never archives or edits the source bodies. Like every helper, it leaves a route that still points at its source untouched and refuses to replace or remove a route that holds notes beyond routing; the doctor warns about such a route so the notes can move into the source record. Coordinate this maintenance serially with writers. Manually creating the same small Markdown routes is equivalent.
 
 ## Archive And Restore
 
@@ -44,7 +44,7 @@ python3 "$SKILL_ROOT/scripts/workflow_archive.py" restore <WORK-ID> --root <repo
 python3 "$SKILL_ROOT/scripts/workflow_archive.py" restore <WORK-ID> --root <repo-root>
 ```
 
-Restore verifies the checksum and preserves the snapshot and original terminal/retired state. Restore before reopening a WORK; update its state, branch, checkpoint and route deliberately. The helper does not publish, commit, delete old snapshots, rewrite Git history, or move multi-file project Skills. Retire a complete Skill directory manually following the target lifecycle, repairing live references and removing its active-index row.
+Restore verifies the checksum and preserves the snapshot and original terminal/retired state. Restore before reopening a WORK; update its state, branch, checkpoint and route deliberately. Restore and repeated archival refuse a source that was reopened or whose identity, state, parent or dependencies no longer match the snapshot: a valid checksum does not make newer content replaceable. These checks do not compare the body, and restore replaces the whole file, so commit anything worth keeping first. When the stable note has been rewritten as current knowledge, remove its `archive_*` fields and link the snapshot as history. The helper does not publish, commit, delete old snapshots, rewrite Git history, or move multi-file project Skills. Retire a complete Skill directory manually following the target lifecycle, repairing live references and removing its active-index row.
 
 ## Validation
 

@@ -658,8 +658,11 @@ def exercise_initiative_cli(target: Path, dependency_id: str) -> None:
         "child WORK did not retain Initiative and dependency metadata",
     )
     child_path = target / f"zettelkasten/work/{child_id}.md"
-    child_text = child_path.read_text().replace("status: active", "status: backlog")
-    child_path.write_text(child_text)
+    child_text = child_path.read_text()
+    require(
+        child_payload["status"] == "backlog" and "status: backlog" in child_text,
+        "WORK helper activated a child before its prerequisite was done",
+    )
 
     valid = run([sys.executable, str(WORKFLOW_DOCTOR), "--full", "--strict"], cwd=target)
     require("0 error(s)" in valid.stdout, "Doctor rejected a valid bounded Initiative")
@@ -988,21 +991,29 @@ def exercise_work_cli(target: Path, work_id: str) -> None:
         ],
         cwd=target,
     )
-    run(
-        [
-            sys.executable,
-            str(WORKFLOW_TASK),
-            "close",
-            close_id,
-            "--acceptance-complete",
-            "--gates-closed",
-            "--promotion-complete",
-            "--writeback-complete",
-            "--integration-result",
-            "validated on task branch",
-        ],
-        cwd=target,
+    close_command = [
+        sys.executable,
+        str(WORKFLOW_TASK),
+        "close",
+        close_id,
+        "--acceptance-complete",
+        "--gates-closed",
+        "--promotion-complete",
+        "--writeback-complete",
+        "--integration-result",
+        "validated on task branch",
+    ]
+    unchecked_close = run(close_command, cwd=target, expected=1)
+    require(
+        "acceptance criteria are still unchecked" in unchecked_close.stderr,
+        "WORK CLI closed a task with unchecked acceptance criteria",
     )
+    require(
+        (target / f"zettelkasten/work/active/{close_id}.ref.md").is_file(),
+        "a refused close removed the open route",
+    )
+    close_path.write_text(close_path.read_text().replace("- [ ] Criterion", "- [x] Criterion"))
+    run(close_command, cwd=target)
     require('status: "done"' in close_path.read_text(), "WORK CLI did not close the task")
 
 
