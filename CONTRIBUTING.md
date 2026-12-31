@@ -29,7 +29,7 @@ This repository does not initialize a second root knowledge base. Keep the produ
 - Use a task branch for non-trivial work and a dedicated worktree for concurrent work.
 - End each agent context that produces persistent changes, or each coherent slice, with a task-scoped commit; do not create empty commits for read-only analysis.
 - Run `git diff --check`.
-- Search for private project terms before submitting.
+- Check each commit and the pull request title and body for private details before publishing. Use synthetic examples in public validation reports.
 - Make sure non-placeholder wiki links resolve to files in `template/zettelkasten/`.
 
 ## Release Preparation
